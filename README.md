@@ -31,11 +31,11 @@ python webapp.py                                          # http://127.0.0.1:800
 
 ## Deployed version (Vercel)
 
-Live at **https://scout-shopping-assistant.vercel.app** (sign-up needs the invite code, held in the `SCOUT_INVITE_CODE` environment variable).
+Live at **https://scout-shopping-assistant.vercel.app** (open sign-up; setting `SCOUT_INVITE_CODE` would require an invite code).
 
 * Entry point `app.py` (Vercel's FastAPI support); `vercel.json` allows 300-second functions; `.vercelignore` keeps `.env`, `data/`, `evidence/`, and notebooks out of the upload.
 * Storage: Neon Postgres from the Vercel Marketplace (`DATABASE_URL`). LangGraph `PostgresSaver` and `PostgresStore` hold thread state and memory; `scout_users`, `scout_sessions`, and `scout_threads` live in the same database (`db.py` runs the same SQL on SQLite and Postgres).
-* Production environment variables: `DATABASE_URL` (added by Neon), `GOOGLE_API_KEY`, `TAVILY_API_KEY`, `SCOUT_INVITE_CODE`. On Vercel, Scout also locks the key settings in the browser, runs each step inside its request (serverless has no reliable background threads), allows 25 live searches per account per day (`SCOUT_DAILY_RUNS`), and sets `Secure` cookies.
+* Production environment variables: `DATABASE_URL` (added by Neon), `GOOGLE_API_KEY`, `TAVILY_API_KEY`. On Vercel, Scout also locks the key settings in the browser, runs each step inside its request (serverless has no reliable background threads), allows 25 live searches per account per day (`SCOUT_DAILY_RUNS`), and sets `Secure` cookies.
 * Redeploy: `npx vercel@latest deploy --prod`. The local app (`python webapp.py`, SQLite) is unchanged.
 
 ## Where Scout searches
