@@ -1,4 +1,9 @@
-"""Local FastAPI frontend for the real Python LangGraph assistant."""
+"""Local FastAPI frontend for the real Python LangGraph assistant.
+
+Every /api route except sign-up and log-in takes the user from the session cookie, server-side. No route
+accepts a user ID from the browser; another user's thread, job, or memory is reported as not found (404).
+Shared deals and price history are the only data visible to every account, and they hold nothing about users.
+"""
 from __future__ import annotations
 
 import argparse
@@ -10,20 +15,27 @@ import threading
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, SecretStr, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from accounts import SESSION_TTL, AuthError, RateLimited
 import scout_tools as tools
-from shopping_assistant import AGENTS, AssistantError, DATA_SOURCES, MODEL, ROOT, SOURCE_LABELS, ShoppingService, read_catalog, records
+from shopping_assistant import (AGENTS, MEMORY_KEYS, AssistantError, MODEL, ROOT, SOURCE_LABELS, NotFoundError,
+                                ShoppingService, read_catalog, records)
 
 DEFAULT_DB = ROOT / "data" / "scout.db"
+COOKIE = "scout_session"
 
 
-class RunRequest(BaseModel):
-    user_id: str = Field(default="shopper-001", pattern=r"^[a-zA-Z0-9_-]{1,60}$")
+class Body(BaseModel):
+    # Unknown fields are rejected, so a client cannot try to pass user_id.
+    model_config = ConfigDict(extra="forbid")
+
+
+class RunRequest(Body):
     request: str = Field(min_length=1, max_length=2000)
     mode: str = Field(default="shop", pattern=r"^(shop|remember)$")
     engine: str = Field(default="gemini", pattern=r"^(gemini|sample)$")
@@ -32,27 +44,46 @@ class RunRequest(BaseModel):
     faults: list[str] = Field(default_factory=list, max_length=5)
 
 
-class ResumeRequest(BaseModel):
-    user_id: str = Field(default="shopper-001", pattern=r"^[a-zA-Z0-9_-]{1,60}$")
+class ResumeRequest(Body):
     value: StrictBool | dict
 
 
-class UserRequest(BaseModel):
-    user_id: str = Field(default="shopper-001", pattern=r"^[a-zA-Z0-9_-]{1,60}$")
+class ReviewRequest(Body):
+    key: str = Field(pattern="^(" + "|".join(MEMORY_KEYS) + ")$")
 
 
-class SearchKeys(BaseModel):
+class MemoryEdit(Body):
+    value: str = Field(min_length=1, max_length=60)
+
+
+class ForgetRequest(Body):
+    confirm: StrictBool
+
+
+class SignupRequest(Body):
+    username: str = Field(min_length=3, max_length=64)
+    password: SecretStr = Field(min_length=8, max_length=256)
+    display_name: str | None = Field(default=None, max_length=60)
+
+
+class LoginRequest(Body):
+    username: str = Field(min_length=1, max_length=64)
+    password: SecretStr = Field(min_length=1, max_length=256)
+
+
+class SearchKeys(Body):
     tavily_key: SecretStr | None = Field(default=None, max_length=500)
     parallel_key: SecretStr | None = Field(default=None, max_length=500)
 
 
-class ConnectionRequest(BaseModel):
+class ConnectionRequest(Body):
     api_key: SecretStr = Field(min_length=5, max_length=500)
     model: str = Field(default=MODEL, pattern=r"^[a-zA-Z0-9._-]{1,100}$")
 
 
 def create_app(service=None):
     service = service or ShoppingService()
+    accounts = service.accounts
     app = FastAPI(title="Scout · Project 2", docs_url=None, redoc_url=None)
     app.state.service = service
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
@@ -70,17 +101,68 @@ def create_app(service=None):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; form-action 'self'"
         return response
 
     @app.exception_handler(AssistantError)
     async def model_error(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
+    @app.exception_handler(NotFoundError)
+    async def not_found(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=404)
+
     @app.exception_handler(ValueError)
     async def invalid_request(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
+    # --- sessions
+    def session_user(request: Request):
+        return accounts.user_for_session(request.cookies.get(COOKIE))
+
+    def current_user(request: Request):
+        user = session_user(request)
+        if user is None:
+            raise HTTPException(401, "Log in to continue.")
+        return user
+
+    def start_session(request: Request, response: Response, user):
+        response.set_cookie(COOKIE, accounts.create_session(user["id"]), max_age=int(SESSION_TTL.total_seconds()),
+                            httponly=True, samesite="strict", secure=request.url.scheme == "https", path="/")
+        return user
+
+    def client_key(request: Request):
+        return request.client.host if request.client else "local"
+
+    @app.post("/api/auth/signup")
+    def signup(data: SignupRequest, request: Request, response: Response):
+        try:
+            user = accounts.signup(data.username, data.password.get_secret_value(), data.display_name)
+        except AuthError as exc:
+            raise HTTPException(400, str(exc)) from None
+        return {"user": start_session(request, response, user)}
+
+    @app.post("/api/auth/login")
+    def login(data: LoginRequest, request: Request, response: Response):
+        try:
+            user = accounts.authenticate(data.username, data.password.get_secret_value(), client_key(request))
+        except RateLimited as exc:
+            raise HTTPException(429, str(exc), headers={"Retry-After": str(exc.retry_after)}) from None
+        except AuthError as exc:
+            raise HTTPException(401, str(exc)) from None
+        return {"user": start_session(request, response, user)}
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request, response: Response):
+        accounts.end_session(request.cookies.get(COOKIE))
+        response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict")
+        return {"ok": True}
+
+    @app.get("/api/auth/me")
+    def me(user=Depends(current_user)):
+        return {"user": user}
+
+    # --- background runs, owned by the account that started them
     def submit(user_id, thread_id, task):
         with jobs_lock:
             if len(jobs) >= 250:
@@ -102,7 +184,7 @@ def create_app(service=None):
         return {"job_id": job_id, "thread_id": thread_id}
 
     @app.get("/api/meta")
-    def meta():
+    def meta(user=Depends(current_user)):
         rows = read_catalog(service.catalog_path)
         persistent = bool(service.db_path)
         return {"connected": bool(service.key), "model": service.model, "catalog_offers": len(rows),
@@ -111,24 +193,25 @@ def create_app(service=None):
                 "persistent": persistent, "memory_backend": "SqliteStore" if persistent else "InMemoryStore",
                 "checkpoint_backend": "SqliteSaver" if persistent else "InMemorySaver", "agents": AGENTS}
 
+    # Gemini and search keys are server-wide (environment or Settings), never per user, never sent back.
     @app.post("/api/settings")
-    def settings(data: ConnectionRequest):
+    def settings(data: ConnectionRequest, user=Depends(current_user)):
         service.connect(data.api_key.get_secret_value(), data.model)
         return {"connected": True, "model": service.model}
 
     @app.post("/api/search-settings")
-    def search_settings(data: SearchKeys):
+    def search_settings(data: SearchKeys, user=Depends(current_user)):
         service.set_search_keys(data.tavily_key.get_secret_value() if data.tavily_key else None,
                                 data.parallel_key.get_secret_value() if data.parallel_key else None)
         return {"search": service.search_status()}
 
     @app.get("/api/threads")
-    def threads(user_id: str = "shopper-001"):
+    def threads(user=Depends(current_user)):
         with service.lock:
-            return {"threads": service.threads_for(user_id)}
+            return {"threads": service.threads_for(user["id"])}
 
     @app.get("/api/deals")
-    def deals():
+    def deals(user=Depends(current_user)):
         with service.lock:
             history = [item.value for item in service.store.search(("shared", "price_history"), limit=1000)]
             return {"deals": service.deals(), "price_observations": len(history),
@@ -136,55 +219,101 @@ def create_app(service=None):
                     "namespace": ["shared", "deals"]}
 
     @app.get("/api/catalog")
-    def catalog():
+    def catalog(user=Depends(current_user)):
         return {"offers": read_catalog(service.catalog_path), "source": "headphones.csv", "simulated": True}
 
     @app.get("/api/architecture")
-    def architecture():
+    def architecture(user=Depends(current_user)):
         return service.architecture()
 
-    @app.get("/api/memories")
-    def memories(user_id: str = "shopper-001"):
-        with service.lock:
-            return {"records": records(service.store, user_id, history=True), "namespace": ["users", user_id, "shopping"]}
+    # --- private memory
+    def memory_payload(user_id):
+        return {"records": records(service.store, user_id, history=True), "namespace": ["users", user_id, "shopping"]}
 
+    @app.get("/api/memories")
+    def memories(user=Depends(current_user)):
+        with service.lock:
+            return memory_payload(user["id"])
+
+    @app.post("/api/memories/forget")
+    def forget(data: ForgetRequest, user=Depends(current_user)):
+        if not data.confirm:
+            raise HTTPException(400, "Confirm to forget every preference.")
+        removed = service.forget_all(user["id"])
+        return {**memory_payload(user["id"]), "removed": removed}
+
+    @app.post("/api/memories/{memory_id}/undo")
+    def undo(memory_id: str, user=Depends(current_user)):
+        service.undo_memory(user["id"], memory_id)
+        return memory_payload(user["id"])
+
+    @app.post("/api/memories/{memory_id}/edit")
+    def edit(memory_id: str, data: MemoryEdit, user=Depends(current_user)):
+        service.edit_memory(user["id"], memory_id, data.value)
+        return memory_payload(user["id"])
+
+    @app.delete("/api/memories/{memory_id}")
+    def delete(memory_id: str, user=Depends(current_user)):
+        service.delete_memory(user["id"], memory_id)
+        return memory_payload(user["id"])
+
+    # --- runs
     @app.post("/api/runs")
-    def run(data: RunRequest):
+    def run(data: RunRequest, user=Depends(current_user)):
         # Fail before scheduling if no live credentials are configured.
         service.brain(data.engine)
         if data.mode == "shop":
             service.check_source(data.data_source, data.faults)
         thread_id = uuid4().hex
-        return submit(data.user_id, thread_id, lambda: service.start(**data.model_dump(), thread_id=thread_id))
+        return submit(user["id"], thread_id, lambda: service.start(user["id"], **data.model_dump(), thread_id=thread_id))
 
     @app.get("/api/jobs/{job_id}")
-    def job(job_id: str, user_id: str = "shopper-001"):
+    def job(job_id: str, user=Depends(current_user)):
         with jobs_lock:
             value = dict(jobs.get(job_id, {}))
-        if not value or value["user_id"] != user_id:
-            raise HTTPException(404, "Run not found for this user.")
-        if value["state"] == "running" and service.owners.get(value["thread_id"]) == user_id:
-            value["result"] = service.snapshot(user_id, value["thread_id"])
+        if not value or value["user_id"] != user["id"]:
+            raise HTTPException(404, "Run not found.")
+        if value["state"] == "running" and service.owners.get(value["thread_id"]) == user["id"]:
+            value["result"] = service.snapshot(user["id"], value["thread_id"])
+        value.pop("user_id")
         return value
 
     @app.post("/api/runs/{thread_id}/resume")
-    def resume(thread_id: str, data: ResumeRequest):
-        service.snapshot(data.user_id, thread_id)
-        return submit(data.user_id, thread_id, lambda: service.resume(data.user_id, thread_id, data.value))
+    def resume(thread_id: str, data: ResumeRequest, user=Depends(current_user)):
+        service.snapshot(user["id"], thread_id)
+        return submit(user["id"], thread_id, lambda: service.resume(user["id"], thread_id, data.value))
 
     @app.post("/api/runs/{thread_id}/share")
-    def share(thread_id: str, data: UserRequest):
-        service.snapshot(data.user_id, thread_id)
+    def share(thread_id: str, user=Depends(current_user)):
+        service.snapshot(user["id"], thread_id)
         new_thread = uuid4().hex
-        return submit(data.user_id, new_thread, lambda: service.share(data.user_id, thread_id, new_thread))
+        return submit(user["id"], new_thread, lambda: service.share(user["id"], thread_id, new_thread))
+
+    @app.post("/api/runs/{thread_id}/review-preference")
+    def review_preference(thread_id: str, data: ReviewRequest, user=Depends(current_user)):
+        source = service.snapshot(user["id"], thread_id)
+        if not any(u["key"] == data.key and u["action"] == "needs_approval" for u in source.get("memory_updates") or []):
+            raise HTTPException(404, "No preference from that search is waiting for review.")
+        new_thread = uuid4().hex
+        return submit(user["id"], new_thread, lambda: service.review_preference(user["id"], thread_id, data.key, new_thread))
 
     @app.get("/api/runs/{thread_id}")
-    def inspect(thread_id: str, user_id: str = "shopper-001"):
-        return service.snapshot(user_id, thread_id)
+    def inspect(thread_id: str, user=Depends(current_user)):
+        return service.snapshot(user["id"], thread_id)
 
+    # --- pages
     @app.get("/")
-    def index():
+    def index(request: Request):
+        if session_user(request) is None:
+            return RedirectResponse("/login", status_code=303)
         return FileResponse(ROOT / "static" / "index.html")
+
+    @app.get("/login")
+    @app.get("/signup")
+    def auth_page(request: Request):
+        if session_user(request) is not None:
+            return RedirectResponse("/", status_code=303)
+        return FileResponse(ROOT / "static" / "login.html")
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
     return app
@@ -196,7 +325,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--prompt-key", action="store_true", help="Read a key without terminal echo; held only in server memory")
     parser.add_argument("--model", default=MODEL)
-    parser.add_argument("--db", default=str(DEFAULT_DB), help="SQLite file for memory, shared deals, and checkpoints")
+    parser.add_argument("--db", default=str(DEFAULT_DB), help="SQLite file for accounts, memory, shared deals, and checkpoints")
     parser.add_argument("--memory-only", action="store_true", help="Keep everything in memory; clears on restart")
     args = parser.parse_args()
     key = os.getenv("GOOGLE_API_KEY") or (getpass.getpass("Google API key (hidden): ") if args.prompt_key else None)

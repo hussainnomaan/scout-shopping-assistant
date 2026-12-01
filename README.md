@@ -4,10 +4,10 @@ Scout helps a shopper choose wireless headphones. In Project 2 the single agent 
 
 | Agent | Does | Memory access | Can approve? |
 | --- | --- | --- | --- |
-| **Planner** | Understands the request, applies approved preferences, reads shared deal leads, plans, compares, recommends | Reads this user's private preferences and the shared deal board | No |
+| **Planner** | Understands the request, applies remembered preferences, learns preferences you state, reads shared deal leads, plans, compares, recommends | Reads and writes this account's private preferences (under the memory policy below); reads the shared deal board | No |
 | **Researcher** (subgraph) | Writes web queries, searches Tavily → Parallel with failover, withholds prompt-injection pages, extracts offers with a verbatim price quote; falls back to the labeled CSV if every provider fails | **None**: never receives the user ID, request text, or memories | No |
 | **Reviewer** (subgraph) | Verifies every web offer against its page, rejects stale or mismatched prices, ranks deterministically, records shared price history, estimates tax, sends feedback for **one** re-search when nothing passes | Shared namespaces only, through a store wrapper that cannot open private ones | No |
-| **You** | Approve every simulated purchase, memory write, and shared deal | — | Yes |
+| **You** | Approve every simulated purchase, shared deal, and any preference change the policy does not allow automatically; undo, edit, or delete any preference | — | Yes |
 
 All purchases are simulations. Web-demo pages are fictional recorded pages on reserved `.example` domains. Live web prices are real but unverified by any retailer API; tax is a labeled estimate.
 
@@ -25,8 +25,9 @@ python webapp.py                                          # http://127.0.0.1:800
 
 * **Gemini**: gear button → Google API key (held in server memory only), or `GOOGLE_API_KEY`. The header's **Sample engine · no LLM** runs the same graphs with labeled local rules.
 * **Web search**: gear button → Tavily key (free tier: 1,000 credits/month, no card) and optionally a Parallel key, or `TAVILY_API_KEY` / `PARALLEL_API_KEY`. Keys are never written to state, checkpoints, exports, or the database.
-* **Storage**: SQLite at `data/scout.db` by default (preferences, shared deals, price history, checkpoints, thread list survive restarts). `--db PATH` changes it; `--memory-only` restores Project 1 behaviour.
-* **Shoppers**: click the avatar to switch between `shopper-001/002/003`, or open `/?user=name`. This is a simulated identity, not authentication.
+* **Accounts**: the app opens on **Log in**; use **Create an account** (username or email, password of at least 8 characters). The avatar shows your initials and opens a menu with **Memory** and **Log out**. Each account has its own threads, approvals, and preferences.
+* **Storage**: SQLite at `data/scout.db` by default (accounts, sessions, preferences, shared deals, price history, checkpoints, and the thread list survive restarts). `--db PATH` changes it; `--memory-only` keeps everything in memory.
+* **Keys**: put `GOOGLE_API_KEY` and `TAVILY_API_KEY` in `.env` (gitignored) or the environment; `python tools/check_live.py` checks the live path step by step without printing them. Keys are server-wide, not per account, and are never sent to the browser.
 
 ## Where Scout searches
 
@@ -43,9 +44,9 @@ The composer's **Search** menu selects the data source for each thread:
 Use the sample engine and the web demo for a reproducible run, or Gemini with live web for the real thing.
 
 1. **Collaboration.** Ask: `Find over-ear headphones under $150 with noise cancellation. Ship to 60056.` The thinking trail tags each step Planner / Researcher / Reviewer. Cards show the source page, the quoted price text, the price-history insight, and an estimated IL tax. Open **How the agents worked together** for the full agent log.
-2. **Private memory stays private.** In Memory, approve `I generally prefer over-ear headphones.` A new thread applies it (Planner). The Researcher's input never contains it (tested).
+2. **Automatic memory.** Create account A and ask `over-ear headphones under $400, Sony preferred`. The result shows **Remembered: prefers Sony · Undo**. Ask `Find headphones under $300.`: the constraint row shows **Prefers Sony**, the Planner's queries lead with Sony, and Sony offers rank first. The Researcher's input never contains the preference (tested). The Memory tab lists it as *stated*, saved automatically, from that search, with Edit, Delete, and Undo.
 3. **Shared memory with consent.** Confirm the simulated purchase, then **Share this deal with other shoppers**. The Reviewer re-checks the offer, you approve the exact record (product, retailer, price, source; nothing about you), and it appears in **Deals**.
-4. **Another shopper benefits.** Switch to `shopper-002` and ask the same question. Their Planner gets the deal as a *lead*, the Researcher finds it again in fresh results ("Shared deal · re-checked"), and `shopper-001`'s preferences are not visible.
+4. **Another account benefits, privately.** Log out, create account B, and ask the same question. B's Planner gets the deal as a *lead*, the Researcher finds it again in fresh results ("Shared deal · re-checked"), and none of A's preferences, threads, or approvals are visible to B.
 5. **Failure lab** (web demo): choose a failure before searching.
 
 | Failure | What Scout does |
@@ -61,10 +62,10 @@ Use the sample engine and the web demo for a reproducible run, or Gemini with li
 ## Architecture
 
 ```text
-Supervisor graph (25 nodes incl. START/END)
-intake ─shop→ understand → retrieve_memory ─→ plan_search → researcher ⇄ reviewer → compare_offers → recommend → approve_purchase → confirm | cancel
-        │      (Planner)     (Planner:          (Planner)    (subgraph)  (subgraph,   (Planner)        (Planner)    (human interrupt)
-        │                     private + shared)                          ≤1 revise)
+Supervisor graph (27 nodes incl. START/END)
+intake ─shop→ understand → retrieve_memory → learn_preferences ─→ plan_search → researcher ⇄ reviewer → compare_offers → recommend → approve_purchase → confirm_purchase → infer_preferences
+        │      (Planner)     (Planner:          (Planner: memory     (Planner)    (subgraph)  (subgraph,   (Planner)        (Planner)    (human interrupt)   │                (Planner)
+        │                     private + shared)   policy)                                     ≤1 revise)                                                     └→ cancel_purchase
         ├─remember→ form_memory → approve_memory → save_memory | finish_memory
         └─share───→ prepare_share (Reviewer) → approve_share (human) → publish_deal | finish_share
 Researcher subgraph: START ─catalog→ catalog_lookup │ ─web→ write_queries → web_search ─ok→ extract_offers │ ─all failed→ catalog_lookup
@@ -77,37 +78,77 @@ The Architecture tab shows the native diagram of the compiled supervisor graph. 
 
 | Namespace | Contents | Written by | Read by |
 | --- | --- | --- | --- |
-| `("users", id, "shopping")` | Approved preferences with history and provenance | Memory path after approval | Planner only |
+| `("users", account id, "shopping")` | Preferences with source (stated / inferred), how saved (auto / approved / edited), source thread and request, and full history | `learn_preferences` and `infer_preferences` under the memory policy; the memory path after approval; the owner's edits in the Memory tab | Planner only |
+| `("users", account id, "purchases")` | Approved simulated purchases (product, brand, fit), the evidence for inferred preferences | `infer_preferences` | `infer_preferences` |
 | `("shared", "deals")` | Deals a shopper approved for sharing | `publish_deal` after approval | Every shopper's Planner (as leads) |
 | `("shared", "price_history", product)` | Verified price observations (no user data) | Reviewer | Reviewer (price insight) |
 
+**Database (`data/scout.db`, one SQLite file).**
+
+| Table | Holds | Notes |
+| --- | --- | --- |
+| `scout_users` | `id` (`u-` + 16 hex), `username` (unique, case-insensitive), `display_name`, `password_salt`, `password_hash`, `created_at` | `hashlib.scrypt` (N=2^14, r=8, p=1), 16-byte random salt per user |
+| `scout_sessions` | SHA-256 of the session token, `user_id`, `created_at`, `expires_at` (7 days) | The raw token exists only in the browser's cookie |
+| `scout_threads` | Thread owner, mode, request, source, time, and the error a run stopped with | Ownership check for every thread route |
+| `store` | LangGraph `SqliteStore`: the namespaces above | Private and shared memory |
+| `checkpoints`, `writes` | LangGraph `SqliteSaver` thread state | Pending approvals survive restarts |
+
+The old demo identities (`shopper-001`, …) and their data are kept as they were. New account IDs can never equal them, so that data is not attached to any account (it is still reachable from the CLI with `--user`).
+
 **Permissions are enforced in code, not just described.** `agent_view()` copies only each agent's allowed state fields into its subgraph. `SharedStore` raises `PermissionError` for any non-shared namespace. Agents cannot resume an interrupt; only a strict boolean from the human can. See `AGENTS` in `shopping_assistant.py`.
 
-**Verification rules (Reviewer).** A web offer is used only if (1) its URL was returned by the search provider; (2) its quoted text appears in that page; (3) the extracted price appears in the quote; (4) the page is not older than 14 days; and (5) the page contains no agent-directed instructions. Web offers are filtered and ranked on **item price only**: shipping is not extracted, verified, or compared (sample-catalog offers still use known delivered cost, and unknown catalog shipping cannot win). A named brand (`brands`) and model (`exact_model`, normalized containment, so "AirPods" matches "AirPods Pro 2") are hard filters ("Different brand" / "Different model"). The Researcher searches major US retailer and brand-store pages first and retries once on the open web if they return no matching offer. Unlisted features (fit, ANC, battery, condition) are *uncertain*, never a match. Budget comparisons stay pre-tax, and the tax estimate is shown separately.
+**Verification rules (Reviewer).** A web offer is used only if (1) its URL was returned by the search provider; (2) its quoted text appears in that page; (3) the extracted price appears in the quote; (4) the page is not older than 14 days; and (5) the page contains no agent-directed instructions. Web offers are filtered and ranked on **item price only**: shipping is not extracted, verified, or compared (sample-catalog offers still use known delivered cost, and unknown catalog shipping cannot win). A brand named in the request (`brands`) and model (`exact_model`, normalized containment, so "AirPods" matches "AirPods Pro 2") are hard filters ("Different brand" / "Different model"). A *remembered* brand is only a boost (`preferred_brands`): matching offers rank first and queries name it, but nothing is excluded. The Researcher searches major US retailer and brand-store pages first and retries once on the open web if they return no matching offer. Unlisted features (fit, ANC, battery, condition) are *uncertain*, never a match. Budget comparisons stay pre-tax, and the tax estimate is shown separately.
 
 After changing graph nodes or edges: `python tools/build_architecture.py --render` (Mermaid.INK) or `--render --local` (offline, needs `npx mmdc` and Chrome). After editing Python only: `python tools/build_architecture.py`.
+
+## Memory policy
+
+After every shopping search the Planner (`learn_preferences`) extracts reusable preferences from the request: brands, fit, noise cancelling, condition, minimum battery hours, ranking priority, and a typical budget range. Gemini returns a strict schema (`PreferenceExtraction`) and Python re-validates every item: canonical value, evidence copied from the request, a brand actually named, one item per key. Offline, labeled rules do the same. A stated preference is one with a preference cue ("Sony preferred", "I like over-ear", "I always buy new", "I usually spend $100–250"). A plain requirement ("find over-ear headphones") describes only this search and is not saved; the result offers **Remember this preference** for it instead.
+
+| Situation | What happens |
+| --- | --- |
+| New, explicitly stated, low-risk preference | Saved automatically: `source="stated"`, importance 0.8, the thread ID and request as provenance. The result shows **Remembered: … · Undo**. |
+| Same as a saved preference | Kept; nothing new is written |
+| Differs from a saved *stated* preference | Not saved. The result offers **Review**, which opens the normal memory approval interrupt showing the value it replaces. |
+| Replaces an *inferred* preference | Saved automatically (stated always beats inferred) |
+| Mentions health, sensitive details (passwords, cards, addresses…), or other people | Never auto-saved; **Review** asks through the approval interrupt |
+| One-off context ("this time", "today", "this search", a gift) | Not saved |
+| Approved purchases: a brand or fit bought at least twice | `infer_preferences` saves it with `source="inferred"`, importance 0.5; it never replaces a stated preference |
+| **Use my preferences** turned off | Nothing is read or learned for that search |
+
+Remembered preferences apply to later searches only when the request leaves them open. Fit, condition, noise cancelling, battery, and priority become filters; a brand becomes a ranking boost; a budget range supplies a missing budget (its upper bound). Nothing is deleted silently: replaced records stay with `status="superseded"`, an undone save becomes `"undone"`, and **Undo** reactivates whatever it replaced. A deleted record stays as `"deleted"` in history. **Forget everything** permanently erases the account's preferences, their history, and its purchase record. The Memory tab's **Propose a memory** form still runs the original propose → approve flow.
+
+## Accounts and security
+
+* Every `/api` route except sign-up and log-in reads the account from the session cookie on the server. No route accepts a user ID: request bodies reject unknown fields such as `user_id` (422), and query parameters are ignored. The `?user=` switch and the demo shopper picker are gone.
+* Another account's thread, job, approval, or memory returns **404**, exactly like one that does not exist. Without a session the API returns 401 and pages redirect to `/login`.
+* Session cookie: a 256-bit random token, `HttpOnly`, `SameSite=Strict`, `Secure` when served over HTTPS, 7-day expiry. Only its SHA-256 is stored, and logging out deletes it on the server. Expired sessions are refused and purged.
+* Login rate limit: 5 failed attempts per username or 20 per client within 15 minutes returns 429 with `Retry-After`. An unknown username costs the same scrypt work as a wrong password.
+* Shared deals and price history remain shared and hold nothing about the account that produced them.
+* The existing origin check (POSTs must come from this app) and CSP still apply. Gemini, Tavily, and Parallel keys are server-wide (environment, `.env`, or Settings) and are never returned to the browser.
 
 ## Tests and evidence
 
 ```sh
-python project_tests.py            # 56 checks: 32 Project 1 regression + 24 Project 2
-python run_demo.py --project2      # 13 captured Project 2 scenarios -> evidence/project2-sample-web_demo/
+python project_tests.py            # 81 checks: Project 1 regression, Project 2 agents/web/shared memory, accounts, automatic memory
+python run_demo.py --project2      # 13 captured Project 2 scenarios -> evidence/project2-sample-web_demo/ (with --server it signs up demo accounts)
 python run_demo.py                 # Project 1 scenarios (still pass)
 python tools/build_notebook_p2.py  # rebuilds the executed Project 2 notebook
 # Live: start webapp with keys, then
 python run_demo.py --project2 --source web --server http://127.0.0.1:8000 --engine gemini
 ```
 
-Project 2 tests cover agent order and labels, the Researcher never receiving private data, the shared-store permission wrapper, source/quote/price verification, unconfirmed shipping, uncertain unknown features, provider failover, all-provider fallback, prompt-injection quarantine (before extraction and at review), the bounded stale-price feedback loop, misread prices, invented `result_index` values, Tavily/Parallel adapter mapping and error classification (using recorded-shape fakes), the share consent flow and its privacy, cross-user leads, shared price-history insight, tax estimate, SQLite persistence across restart (including a pending approval), concurrent SQLite access from web threads, and the new HTTP endpoints (keys never echoed).
+Project 2 tests cover agent order and labels, the Researcher never receiving private data, the shared-store permission wrapper, source/quote/price verification, item-price ranking, brand and model filters, uncertain unknown features, provider failover, all-provider fallback, prompt-injection quarantine (before extraction and at review), the bounded stale-price feedback loop, misread prices, invented `result_index` values, Tavily/Parallel adapter mapping and error classification (using recorded-shape fakes), the share consent flow and its privacy, cross-user leads, shared price-history insight, tax estimate, SQLite persistence across restart (including a pending approval), concurrent SQLite access from web threads, and the HTTP endpoints (keys never echoed). Account and memory tests cover sign-up, log-in, log-out, wrong passwords, session expiry, the login rate limit, salted hashes, account A being unable to reach account B's threads, jobs, approvals, or memories through any endpoint, rejected `user_id` fields, old demo data staying unattached, automatic saving of a stated preference with provenance, inference after approved purchases (and stated beating inferred), conflicts going to the approval interrupt, health, sensitive, and third-party text needing approval, one-off context not saved, Undo restoring the replaced record, edit/delete/forget over HTTP, the next search applying a preference, memory and sessions surviving a restart, unusable model memory proposals no longer crashing a thread, failed runs listed as errors, and Gemini output re-validation and per-minute rate-limit retry.
 
 Evidence: `evidence/project2-sample-web_demo/` (scenario states and output), `evidence/project2-browser/` (screenshots from a headless-Chrome run), `evidence/project2_test_output.txt`.
 
-**Not verified in this build environment:** live Gemini, Tavily, and Parallel calls (no network access to those APIs here). The adapters follow the SDKs' documented response shapes and are tested with fakes. Run the live command above once with your keys and commit the resulting `evidence/project2-gemini-web/` folder.
+**Live checks:** `python tools/check_live.py` exercises Gemini and Tavily step by step (verified on 30 Nov 2026 with `gemini-3.1-flash-lite`). The two-account walkthrough above was also run live through the webapp. Still to commit: one `run_demo.py --project2 --source web --server … --engine gemini` capture as `evidence/project2-gemini-web/`. On Gemini's free tier (15 requests per minute) a live search makes about seven model calls, so leave a little time between searches; Scout waits out one per-minute limit automatically.
 
 ## Limitations
 
-* Local single-process prototype; simulated user IDs are not authentication. Run on loopback.
-* Live-web extraction depends on what the page text contains. Many pages omit shipping or stock, so those offers become *uncertain* rather than recommended. Some retailers block crawlers.
+* Local single-process prototype bound to loopback. Accounts are real (hashed passwords, server-side sessions), but there is no email verification, password reset, or account deletion, and the login rate limit is in memory (it resets on restart). Any signed-in account can change the server-wide API keys in Settings.
+* Automatic memory relies on a preference cue in the text. The deterministic guards for health, sensitive, third-party, and one-off wording are keyword lists: they err towards asking, but they are not complete. Only the supported keys can be remembered.
+* Live-web extraction depends on what the page text contains. Pages that omit fit, noise cancelling, or stock make those offers *uncertain* when the request needs them. Some retailers block crawlers.
 * Prices are verified against the fetched page, not against a retailer API. Prices can change between search and purchase. Purchases are simulated.
 * Tax is a state-base-rate estimate from a small table (local taxes excluded).
 * Prompt-injection detection is pattern-based. It catches common phrasings and is backed by structural limits (schema-only LLM output, verbatim-quote checks, no agent approval), but it is not complete.
@@ -116,9 +157,10 @@ Evidence: `evidence/project2-sample-web_demo/` (scenario states and output), `ev
 
 ## Files
 
-* `shopping_assistant.py`: supervisor graph, Planner nodes, Researcher and Reviewer subgraphs, permissions, persistence, service, CLI (`--source`, `--db`, `--user`).
+* `shopping_assistant.py`: supervisor graph, Planner nodes (including the memory policy), Researcher and Reviewer subgraphs, permissions, persistence, service, CLI (`--source`, `--db`, `--user`).
+* `accounts.py`: users, scrypt password hashes, hashed sessions with expiry, login rate limit.
 * `scout_tools.py`: Tavily/Parallel/demo providers and failover, injection scan, source verification, tax estimate, price history.
-* `webapp.py`, `static/` (`project2.css` holds the new styles): FastAPI backend and frontend with Shopping, Catalog, Memory, Deals, and Architecture tabs.
+* `webapp.py`, `static/` (`project2.css` holds the new styles; `login.html` and `auth.js` are the log-in and sign-up page): FastAPI backend and frontend with Shopping, Catalog, Memory, Deals, and Architecture tabs.
 * `web_demo_pages.json` (built by `tools/build_web_demo.py`), `headphones.csv`.
 * `project_tests.py`, `run_demo.py`, `evidence/`, `Project_2_Multi_Agent_Scout.ipynb`, `PROJECT_2.md` (write-up draft), and Project 1's notebook, report, and plan.
 
@@ -159,7 +201,7 @@ Start a new shopping thread with:
 Find the cheapest wireless headphones under $150 with noise cancellation.
 ```
 
-Both approved memories are retrieved and applied. With **Use my preferences** unchecked, the same request has different eligible offers. The browser uses the simulated identity `shopper-001`. For an isolated browser demonstration, open `http://127.0.0.1:8000/?user=demo-name`; this selects a separate memory namespace and is not authentication. The API and CLI also accept explicit simulated user IDs.
+Both approved memories are retrieved and applied. With **Use my preferences** unchecked, the same request has different eligible offers. For an isolated browser demonstration, create a new account: each has its own memory namespace. The CLI still accepts an explicit `--user` ID for local runs.
 
 Propose and approve this correction:
 
@@ -169,7 +211,7 @@ From now on, refurbished products are acceptable.
 
 The new condition record supersedes the old one. **Show history** displays the old value, source thread, approval timestamp, and replacement link. The next shopping thread retrieves the active replacement. Rejecting the correction retains the old value. Repeating an identical approved preference does not duplicate the active record.
 
-`STORE` means eligible for approval, not already written. `TEMPORARY` input, such as “Refurbished is acceptable for this purchase,” is not stored as a general preference. Sensitive, third-party, and unsupported candidates return `HUMAN_REVIEW`, which ends without a write and asks for a supported safe preference. This small prototype supports bounded fit, condition, noise-cancellation, battery, and ranking preferences rather than arbitrary autobiographical memory.
+`STORE` means eligible for approval, not already written. `TEMPORARY` input, such as “Refurbished is acceptable for this purchase,” is not stored as a general preference. Sensitive, third-party, and unsupported candidates return `HUMAN_REVIEW`, which ends without a write and asks for a supported safe preference. This small prototype supports bounded fit, condition, brand, noise-cancellation, battery, ranking, and typical-budget preferences rather than arbitrary autobiographical memory. Project 2 adds automatic saving of stated preferences (see **Memory policy**).
 
 ### Expanded catalog
 

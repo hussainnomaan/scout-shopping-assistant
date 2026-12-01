@@ -1,3 +1,25 @@
+test_login_is_rate_limited_after_repeated_failures (__main__.AccountTests.test_login_is_rate_limited_after_repeated_failures) ... ok
+test_old_demo_shopper_data_is_kept_but_not_attached_to_new_accounts (__main__.AccountTests.test_old_demo_shopper_data_is_kept_but_not_attached_to_new_accounts) ... ok
+test_session_expiry (__main__.AccountTests.test_session_expiry) ... ok
+test_signup_login_logout_and_wrong_password (__main__.AccountTests.test_signup_login_logout_and_wrong_password) ... ok
+test_user_a_cannot_reach_user_b_data_through_any_endpoint (__main__.AccountTests.test_user_a_cannot_reach_user_b_data_through_any_endpoint) ... ok
+test_a_failed_run_is_listed_as_an_error_not_as_started (__main__.AutomaticMemoryTests.test_a_failed_run_is_listed_as_an_error_not_as_started) ... ok
+test_accounts_memory_and_sessions_survive_restart (__main__.AutomaticMemoryTests.test_accounts_memory_and_sessions_survive_restart) ... ok
+test_conflicting_preference_asks_with_the_approval_interrupt (__main__.AutomaticMemoryTests.test_conflicting_preference_asks_with_the_approval_interrupt) ... ok
+test_gemini_per_minute_rate_limit_waits_once_then_continues (__main__.AutomaticMemoryTests.test_gemini_per_minute_rate_limit_waits_once_then_continues) ... Gemini PreferenceExtraction call failed (attempt 1, retrying): RuntimeError: 429 RESOURCE_EXHAUSTED Generate content requests per minute limit exceeded. retryDelay: 0s
+Gemini PreferenceExtraction call failed (attempt 1): RuntimeError: 429 RESOURCE_EXHAUSTED requests per day
+ok
+test_gemini_preference_output_is_revalidated_in_python (__main__.AutomaticMemoryTests.test_gemini_preference_output_is_revalidated_in_python) ... ok
+test_inferred_preference_after_approved_purchases_and_stated_beats_inferred (__main__.AutomaticMemoryTests.test_inferred_preference_after_approved_purchases_and_stated_beats_inferred) ... ok
+test_memory_off_neither_reads_nor_learns (__main__.AutomaticMemoryTests.test_memory_off_neither_reads_nor_learns) ... ok
+test_memory_tab_edit_delete_and_forget_everything_over_http (__main__.AutomaticMemoryTests.test_memory_tab_edit_delete_and_forget_everything_over_http) ... ok
+test_one_off_context_is_not_saved (__main__.AutomaticMemoryTests.test_one_off_context_is_not_saved) ... ok
+test_preference_is_applied_in_the_next_search (__main__.AutomaticMemoryTests.test_preference_is_applied_in_the_next_search) ... ok
+test_sensitive_health_or_other_people_need_approval (__main__.AutomaticMemoryTests.test_sensitive_health_or_other_people_need_approval) ... ok
+test_stated_preference_is_saved_automatically_with_provenance (__main__.AutomaticMemoryTests.test_stated_preference_is_saved_automatically_with_provenance) ... ok
+test_typical_budget_range_fills_a_missing_budget (__main__.AutomaticMemoryTests.test_typical_budget_range_fills_a_missing_budget) ... ok
+test_undo_removes_an_automatic_save_and_restores_what_it_replaced (__main__.AutomaticMemoryTests.test_undo_removes_an_automatic_save_and_restores_what_it_replaced) ... ok
+test_unusable_model_memory_proposals_do_not_crash_the_thread (__main__.AutomaticMemoryTests.test_unusable_model_memory_proposals_do_not_crash_the_thread) ... ok
 test_actual_graph_contains_branches_and_public_state_has_no_key (__main__.ProjectTests.test_actual_graph_contains_branches_and_public_state_has_no_key) ... ok
 test_added_models_can_be_requested_by_name_and_product_id (__main__.ProjectTests.test_added_models_can_be_requested_by_name_and_product_id) ... ok
 test_added_models_have_consistent_specs_and_three_retailers (__main__.ProjectTests.test_added_models_have_consistent_specs_and_three_retailers) ... ok
@@ -31,43 +53,37 @@ test_unknown_shipping_cannot_win_and_hard_budget_is_preserved (__main__.ProjectT
 test_user_namespace_and_thread_owner_boundaries (__main__.ProjectTests.test_user_namespace_and_thread_owner_boundaries) ... ok
 test_all_providers_down_falls_back_to_labeled_catalog (__main__.ProjectTwoTests.test_all_providers_down_falls_back_to_labeled_catalog) ... ok
 test_bad_extraction_is_caught_by_reviewer (__main__.ProjectTwoTests.test_bad_extraction_is_caught_by_reviewer) ... ok
+test_brand_and_exact_model_filters (__main__.ProjectTwoTests.test_brand_and_exact_model_filters) ... ok
+test_brand_memory_and_remember_suggestion_flow (__main__.ProjectTwoTests.test_brand_memory_and_remember_suggestion_flow) ... ok
 test_feedback_loop_is_bounded_to_one_revision (__main__.ProjectTwoTests.test_feedback_loop_is_bounded_to_one_revision) ... ok
 test_http_project_two_endpoints (__main__.ProjectTwoTests.test_http_project_two_endpoints) ... ok
 test_injection_text_that_slips_into_extraction_is_still_rejected_by_reviewer (__main__.ProjectTwoTests.test_injection_text_that_slips_into_extraction_is_still_rejected_by_reviewer) ... ok
-test_live_extraction_cannot_invent_pages_or_prices (__main__.ProjectTwoTests.test_live_extraction_cannot_invent_pages_or_prices) ... ok
+test_live_extraction_cannot_invent_pages_or_prices (__main__.ProjectTwoTests.test_live_extraction_cannot_invent_pages_or_prices) ... Extraction: kept 1 offer(s), dropped 1 invalid offer(s)
+ok
 test_live_web_requires_keys_and_failures_only_in_demo (__main__.ProjectTwoTests.test_live_web_requires_keys_and_failures_only_in_demo) ... ok
+test_live_web_retries_once_unrestricted_when_retailers_have_no_matching_offer (__main__.ProjectTwoTests.test_live_web_retries_once_unrestricted_when_retailers_have_no_matching_offer) ... ok
 test_only_confirmed_purchases_can_be_shared (__main__.ProjectTwoTests.test_only_confirmed_purchases_can_be_shared) ... ok
 test_price_history_is_shared_and_produces_an_insight (__main__.ProjectTwoTests.test_price_history_is_shared_and_produces_an_insight) ... ok
 test_primary_provider_failure_fails_over_to_backup (__main__.ProjectTwoTests.test_primary_provider_failure_fails_over_to_backup) ... ok
 test_prompt_injection_page_is_quarantined_before_extraction (__main__.ProjectTwoTests.test_prompt_injection_page_is_quarantined_before_extraction) ... ok
 test_researcher_never_receives_private_memory_or_identity (__main__.ProjectTwoTests.test_researcher_never_receives_private_memory_or_identity) ... ok
+test_researcher_queries_name_brand_and_model_without_best_of_phrasing (__main__.ProjectTwoTests.test_researcher_queries_name_brand_and_model_without_best_of_phrasing) ... ok
 test_reviewer_cannot_approve_and_purchase_still_waits_for_human (__main__.ProjectTwoTests.test_reviewer_cannot_approve_and_purchase_still_waits_for_human) ... ok
 test_shared_deal_becomes_a_reverified_lead_for_another_user_only (__main__.ProjectTwoTests.test_shared_deal_becomes_a_reverified_lead_for_another_user_only) ... ok
 test_shared_deal_requires_approval_and_contains_no_personal_data (__main__.ProjectTwoTests.test_shared_deal_requires_approval_and_contains_no_personal_data) ... ok
 test_shared_store_wrapper_blocks_private_namespaces (__main__.ProjectTwoTests.test_shared_store_wrapper_blocks_private_namespaces) ... ok
-test_sqlite_persists_memory_deals_threads_and_pending_approval (__main__.ProjectTwoTests.test_sqlite_persists_memory_deals_threads_and_pending_approval) ... /usr/local/lib/python3.13/contextlib.py:552: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fd7d2e6ec50>
-  def _push_exit_callback(self, callback, is_sync=True):
-ResourceWarning: Enable tracemalloc to get the object allocation traceback
-/usr/local/lib/python3.13/contextlib.py:552: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fd7d2e6df30>
-  def _push_exit_callback(self, callback, is_sync=True):
-ResourceWarning: Enable tracemalloc to get the object allocation traceback
-/usr/local/lib/python3.13/contextlib.py:552: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fd7d2e6f6a0>
-  def _push_exit_callback(self, callback, is_sync=True):
-ResourceWarning: Enable tracemalloc to get the object allocation traceback
-ok
-test_sqlite_thread_registry_is_safe_under_concurrent_web_threads (__main__.ProjectTwoTests.test_sqlite_thread_registry_is_safe_under_concurrent_web_threads) ... /usr/local/lib/python3.13/threading.py:297: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fd7d2e6e200>
-  self._waiters = _deque()
-ResourceWarning: Enable tracemalloc to get the object allocation traceback
-ok
+test_sqlite_persists_memory_deals_threads_and_pending_approval (__main__.ProjectTwoTests.test_sqlite_persists_memory_deals_threads_and_pending_approval) ... ok
+test_sqlite_thread_registry_is_safe_under_concurrent_web_threads (__main__.ProjectTwoTests.test_sqlite_thread_registry_is_safe_under_concurrent_web_threads) ... ok
 test_stale_prices_trigger_one_reviewer_feedback_loop_and_recover (__main__.ProjectTwoTests.test_stale_prices_trigger_one_reviewer_feedback_loop_and_recover) ... ok
 test_tavily_and_parallel_adapters_map_results_and_fail_over (__main__.ProjectTwoTests.test_tavily_and_parallel_adapters_map_results_and_fail_over) ... ok
+test_tavily_and_parallel_restrict_to_retailers_and_tavily_images_follow_their_page (__main__.ProjectTwoTests.test_tavily_and_parallel_restrict_to_retailers_and_tavily_images_follow_their_page) ... ok
 test_tax_estimate_is_labeled_and_not_mixed_into_budget (__main__.ProjectTwoTests.test_tax_estimate_is_labeled_and_not_mixed_into_budget) ... ok
 test_three_agents_each_act_and_are_labeled_in_the_trace (__main__.ProjectTwoTests.test_three_agents_each_act_and_are_labeled_in_the_trace) ... ok
-test_unconfirmed_shipping_becomes_unknown (__main__.ProjectTwoTests.test_unconfirmed_shipping_becomes_unknown) ... ok
 test_unknown_page_facts_are_uncertain_not_eligible (__main__.ProjectTwoTests.test_unknown_page_facts_are_uncertain_not_eligible) ... ok
 test_web_demo_offers_are_sourced_quoted_and_verified (__main__.ProjectTwoTests.test_web_demo_offers_are_sourced_quoted_and_verified) ... ok
+test_web_offers_ignore_shipping_and_rank_on_item_price (__main__.ProjectTwoTests.test_web_offers_ignore_shipping_and_rank_on_item_price) ... ok
 
 ----------------------------------------------------------------------
-Ran 56 tests in 4.448s
+Ran 81 tests in 4.787s
 
 OK

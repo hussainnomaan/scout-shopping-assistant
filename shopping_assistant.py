@@ -25,6 +25,7 @@ from decimal import Decimal
 import getpass
 import hashlib
 import json
+import collections
 import logging
 import operator
 import random
@@ -44,6 +45,7 @@ from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command, interrupt
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
+from accounts import AccountStore
 import scout_tools as tools
 
 ROOT = Path(__file__).resolve().parent
@@ -60,6 +62,10 @@ def now():
 
 class AssistantError(Exception):
     """A safe, user-facing error; provider payloads and credentials stay private."""
+
+
+class NotFoundError(ValueError):
+    """The resource does not exist for this user. Another user's thread or memory is reported the same way."""
 
 
 # %% Validated LLM output schemas
@@ -90,6 +96,8 @@ def brand_list(value):
 class Constraints(Schema):
     category: Literal["headphones", "unsupported"] = "headphones"
     brands: Annotated[list[Annotated[str, Field(max_length=40)]] | None, AfterValidator(brand_list)] = Field(default=None, max_length=5)
+    # Brands remembered from earlier searches: a ranking boost, never a filter. Only memory sets this.
+    preferred_brands: Annotated[list[Annotated[str, Field(max_length=40)]] | None, AfterValidator(brand_list)] = Field(default=None, max_length=5)
     budget: float | None = Field(default=None, gt=0, le=10000)
     form_factor: Literal["over-ear", "on-ear", "in-ear"] | None = None
     condition: Literal["new", "refurbished", "any"] | None = None
@@ -274,7 +282,8 @@ def clean_offers(raw, page_count):
     return OfferExtraction(offers=kept).model_dump()
 
 
-MemoryKey = Literal["form_factor", "condition", "noise_cancelling", "min_battery_hours", "priority", "brands"]
+MemoryKey = Literal["form_factor", "condition", "noise_cancelling", "min_battery_hours", "priority", "brands", "budget_range"]
+MEMORY_KEYS = MemoryKey.__args__
 
 
 class MemoryItem(Schema):
@@ -293,6 +302,18 @@ class MemoryProposal(Schema):
     reason: str = Field(max_length=400)
     # Further preferences from the same statement ("Sony over-ear"), approved together with key/value.
     also: list[MemoryItem] = Field(default_factory=list, max_length=2)
+
+
+class PreferenceItem(Schema):
+    key: MemoryKey
+    value: str = Field(max_length=60)
+    kind: Literal["stated", "request_detail"]
+    evidence: str = Field(max_length=160)
+
+
+class PreferenceExtraction(Schema):
+    """Strict schema for the Planner's automatic preference extraction; Python re-validates every item."""
+    preferences: list[PreferenceItem] = Field(default_factory=list, max_length=8)
 
 
 MEMORY_VALUES = {
@@ -316,6 +337,17 @@ def canonical_memory_value(key, value):
         if not 1 <= len(brands) <= 3 or not all(BRAND_NAME.fullmatch(b) for b in brands):
             raise ValueError("Invalid brand preference.")
         return ", ".join(brands)
+    if key == "budget_range":
+        # "LOW-HIGH" in whole USD; "under 300" or "300" alone mean "0-300".
+        amounts = [int(float(a)) for a in re.findall(r"\d+(?:\.\d+)?", value.replace(",", ""))]
+        if not 1 <= len(amounts) <= 2:
+            raise ValueError("Invalid budget range.")
+        low, high = (0, amounts[0]) if len(amounts) == 1 else sorted(amounts)
+        if not 0 < high <= 10000:
+            raise ValueError("Invalid budget range.")
+        return f"{low}-{high}"
+    if key not in MEMORY_VALUES:
+        raise ValueError("Unsupported preference.")
     value = value.lower()
     if value not in MEMORY_VALUES[key]:
         raise ValueError("Invalid preference value.")
@@ -332,7 +364,91 @@ def memory_items(p):
 
 
 def memory_text(key, value, scope):
+    if key == "budget_range":
+        low, high = value.split("-")
+        value = f"${high} or less" if low == "0" else f"${low}-${high}"
     return f"{'Headphones' if scope == 'headphones' else 'Shopping'}: {key.replace('_', ' ')} = {value}."
+
+
+def safe_memory_proposal(raw):
+    """validate_memory for model output: drop unusable extra items, and turn an unusable primary
+    preference into HUMAN_REVIEW instead of failing the thread (e.g. Gemini proposing form_factor="wireless")."""
+    try:
+        p = MemoryProposal.model_validate(raw).model_dump()
+    except ValueError:
+        return MemoryProposal(decision="HUMAN_REVIEW", reason=UNSUPPORTED_MEMORY).model_dump()
+    if p["decision"] != "STORE":
+        return p
+    also = []
+    for item in p["also"]:
+        try:
+            canonical_memory_value(item["key"], item["value"])
+            also.append(item)
+        except ValueError:
+            continue
+    try:
+        return validate_memory({**p, "also": also})
+    except ValueError:
+        if also:  # the primary was unusable; promote the first usable extra preference
+            first, *rest = also
+            return validate_memory({**p, "key": first["key"], "value": first["value"], "scope": memory_scope(first["key"]), "also": rest})
+        return MemoryProposal(decision="HUMAN_REVIEW", reason=UNSUPPORTED_MEMORY).model_dump()
+
+
+def fold(text):
+    return " ".join(str(text or "").lower().replace("\u2019", "'").split())
+
+
+def clean_preferences(raw, request):
+    """Validate extracted preferences against the request: canonical value, evidence copied from the request,
+    a stated brand actually named in it, one item per key (stated wins). Invalid items are dropped, not fatal."""
+    try:
+        items = PreferenceExtraction.model_validate(raw).preferences
+    except ValueError:
+        return []
+    text, out = fold(request), {}
+    for item in items:
+        try:
+            value = canonical_memory_value(item.key, item.value)
+        except ValueError:
+            continue
+        if not fold(item.evidence) or fold(item.evidence) not in text:
+            continue
+        if item.key == "brands" and not all(fold(b) in text for b in value.split(", ")):
+            continue
+        if item.key not in out or (item.kind == "stated" and out[item.key]["kind"] != "stated"):
+            out[item.key] = {"key": item.key, "value": value, "kind": item.kind, "evidence": clip(item.evidence, 160)}
+    return list(out.values())
+
+
+UNSUPPORTED_MEMORY = ("Scout can only remember fit (over-ear, on-ear, in-ear), condition, brands, noise cancelling, "
+                      "minimum battery hours, ranking priority, or a typical budget range. Nothing was saved.")
+
+# Deterministic memory policy. These run before, and override, any model judgment.
+ONE_OFF = re.compile(r"\b(?:this time|for now|today|tonight|just once|one[- ]off|right now|this (?:purchase|order|search|request|week|weekend|month|trip|one)|"
+                     r"only for this|gifts?|birthday|anniversary|christmas|holiday present)\b", re.I)
+OTHER_PEOPLE = re.compile(r"\b(?:wife|husband|partner|spouse|girlfriend|boyfriend|fianc[eé]e?|son|daughter|kids?|child(?:ren)?|"
+                          r"mom|mum|mother|dad|father|parents?|sister|brother|sibling|friend|roommate|coworker|colleague|boss|"
+                          r"grand(?:ma|pa|mother|father|parent)s?|aunt|uncle|cousin|niece|nephew|teenager)s?\b|"
+                          r"\b(?:he|she|they) (?:likes?|prefers?|wants?|loves?|needs?)\b|\bfor (?:him|her|them)\b", re.I)
+HEALTH = re.compile(r"\b(?:tinnitus|hearing (?:loss|aids?|impair\w*)|deaf\w*|ear (?:infections?|pain|surgery)|migraines?|"
+                    r"headaches?|medical|doctor|disabilit\w*|disabled|autis\w*|adhd|anxiety|sensory|diagnos\w*|health|"
+                    r"surgery|implants?|pregnan\w*|therapy|medication)\b", re.I)
+SENSITIVE = re.compile(r"\b(?:password|passcode|credit card|card number|cvv|ssn|social security|home address|my address|"
+                       r"phone number|api key|bank|salary|income|religio\w*|politic\w*|sexual\w*)\b", re.I)
+
+
+def memory_policy_flags(text):
+    """Why a statement must not be auto-saved: (one_off, ask_reason)."""
+    if ONE_OFF.search(text):
+        return True, None
+    if HEALTH.search(text):
+        return False, "It mentions health information, so Scout asks before saving anything from it."
+    if SENSITIVE.search(text):
+        return False, "It contains sensitive information, so Scout asks before saving anything from it."
+    if OTHER_PEOPLE.search(text):
+        return False, "It mentions another person, so this may be their preference rather than yours."
+    return False, None
 
 
 def validate_memory(p):
@@ -378,9 +494,11 @@ class GeminiBrain:
     TRANSIENT = ("503", "unavailable", "high demand", "overloaded", "504", "deadline", "timeout", "timed out",
                  "500 internal", "internal error", "connection reset", "remote protocol")
     RETRY_DELAYS = (2, 6)
+    RATE_LIMIT_WAIT = 40  # seconds, at most, for one per-minute 429
 
     def call(self, schema, instruction, payload):
-        for attempt in range(len(self.RETRY_DELAYS) + 1):
+        rate_waited = False
+        for attempt in range(len(self.RETRY_DELAYS) + 2):
             try:
                 result = self.llm.with_structured_output(schema).invoke([
                     ("system", SYSTEM + " " + instruction),
@@ -397,9 +515,16 @@ class GeminiBrain:
                     detail = detail.replace(self.key, "<redacted>")
                 message = detail.lower()
                 transient = any(word in message for word in self.TRANSIENT)
-                retrying = transient and attempt < len(self.RETRY_DELAYS)
+                # A per-minute rate limit (not a daily quota) clears within a minute: wait once, as Google suggests.
+                per_minute = "429" in message and "per minute" in message and not rate_waited
+                retrying = (transient and attempt < len(self.RETRY_DELAYS)) or per_minute
                 log.warning("Gemini %s call failed (attempt %d%s): %s: %s", schema.__name__, attempt + 1,
                             ", retrying" if retrying else "", type(exc).__name__, detail[:1200])
+                if per_minute:
+                    rate_waited = True
+                    suggested = re.search(r"retry(?:delay)?\W+(\d+(?:\.\d+)?)s", message)
+                    time.sleep(min(float(suggested[1]) if suggested else 30, self.RATE_LIMIT_WAIT) + random.random())
+                    continue
                 if retrying:
                     time.sleep(self.RETRY_DELAYS[attempt] + random.random())
                     continue
@@ -449,7 +574,9 @@ class GeminiBrain:
             "product pages (Amazon, Best Buy, Walmart, Target, brand stores) that list a price for headphones "
             "matching the plan filters. Write each query like a shopper typing a product name into a store: "
             "brand, product line or exact model, and fit or noise cancelling when required. Always include "
-            "every brand in filters.brands and the exact model in filters.exact_model when given. Do not add "
+            "every brand in filters.brands and the exact model in filters.exact_model when given. If only "
+            "filters.preferred_brands is set, name that brand in the first one or two queries and leave one "
+            "query without a brand (it is a preference, not a requirement). Do not add "
             "years, 'best', 'top', 'review', 'vs', or other best-of or article phrasing. If reviewer_feedback "
             "is present, change the queries to address it without relaxing any filter. No personal data.",
             {"plan": plan, "reviewer_feedback": feedback,
@@ -511,8 +638,27 @@ class GeminiBrain:
             "require HUMAN_REVIEW; do not suggest storing sensitive content. STORE is only a proposal.",
             {"statement": statement})
 
+    def extract_preferences(self, request):
+        raw = self.call(PreferenceExtraction,
+            "You are the Planner agent. List the reusable shopping preferences the user states about THEMSELVES "
+            "in this request. kind=stated only when the wording shows a standing preference or habit: 'Sony "
+            "preferred', 'I like over-ear', 'I always buy new', 'I usually spend $100-200', 'from now on'. "
+            "Requirements that only describe this search ('find over-ear headphones under $400') are "
+            "kind=request_detail. Keys and canonical values: form_factor over-ear|on-ear|in-ear; condition "
+            "new|refurbished|any; noise_cancelling true|false; min_battery_hours a whole number; priority "
+            "balanced|price|battery|noise_cancelling; brands comma-separated manufacturer names; budget_range "
+            "'LOW-HIGH' in USD, only for what the user says they usually spend, never this search's budget. "
+            "evidence must be the exact words copied from the request. Wireless is not a preference (every "
+            "product is wireless). Leave out preferences of other people, health details, and anything that "
+            "does not fit a key. Return an empty list when there are none.",
+            {"request": request})
+        return clean_preferences(raw, request)
+
 
 # %% Explicit offline engine for practice and local regression checks
+KNOWN_BRANDS = ("Sony", "Bose", "Apple", "Sennheiser", "JBL", "Beats", "Samsung", "Anker", "Soundcore", "Jabra",
+                "Audio-Technica", "Skullcandy", "Shure", "Marshall", "Bang & Olufsen", "Google", "Bowers & Wilkins")
+
 class SampleBrain:
     """Deliberately limited rules. This mode is always labeled and never claims an LLM call."""
     name = "Sample engine (no LLM)"
@@ -558,7 +704,7 @@ class SampleBrain:
         products = {row["product_id"]: row for row in read_catalog(self.catalog_path)}
         # Brands come from the same CSV. Catalog brands are also common words (Form, Echo, Pulse),
         # so only a capitalized mention in the original request counts.
-        brands = [b for b in sorted({row["brand"] for row in products.values()})
+        brands = [b for b in sorted({row["brand"] for row in products.values()} | set(KNOWN_BRANDS))
                   if re.search(r"(?<!\w)" + re.escape(b) + r"(?!\w)", request)]
         c["brands"] = brands or None
         for row in sorted(products.values(), key=lambda row: len(row["product_name"]), reverse=True):
@@ -578,15 +724,18 @@ class SampleBrain:
     def web_queries(self, plan, feedback, leads):
         c = plan["filters"]
         exact = c.get("exact_model") or ""
-        brands = [b for b in c.get("brands") or [] if b.lower() not in exact.lower()][:1]
+        brands = [b for b in c.get("brands") or c.get("preferred_brands") or [] if b.lower() not in exact.lower()][:1]
         parts = [*brands, exact, c.get("form_factor") or "",
                  "noise cancelling" if c.get("noise_cancelling") else "",
                  "refurbished" if c.get("condition") == "refurbished" else "", "wireless headphones"]
         base = " ".join(p for p in parts if p)
-        queries = [base + (f" under ${int(c['budget'])}" if c.get("budget") else "")]
+        under = f" under ${int(c['budget'])}" if c.get("budget") else ""
+        queries = [base + under]
+        if not c.get("brands") and c.get("preferred_brands"):  # a boost: also search without the brand
+            queries.append(" ".join(p for p in parts[len(brands):] if p) + under)
         if feedback:
             queries.append(base + " current price in stock")
-        return WebQueries(queries=queries).model_dump()
+        return WebQueries(queries=queries[:3]).model_dump()
 
     def extract(self, plan, results):
         offers = []
@@ -663,6 +812,33 @@ class SampleBrain:
             return MemoryProposal(decision="STORE", key=key, value=value, scope=memory_scope(key),
                 also=[MemoryItem(key=k, value=v) for k, v in extra], **base).model_dump()
         return MemoryProposal(decision="HUMAN_REVIEW", reason="State one explicit fit, condition, brand, feature, or ranking preference.").model_dump()
+
+
+    PREFERENCE_CUE = re.compile(r"\b(?:prefer(?:s|red|ably)?|i (?:really )?(?:like|love)|fan of|always|usually|generally|"
+                                r"normally|typically|in general|from now on|my (?:favou?rite|go-to)|i only (?:buy|get|use))\b", re.I)
+
+    def extract_preferences(self, request):
+        """Rules: a clause with a preference cue ("Sony preferred", "I like over-ear") is a stated preference;
+        constraints elsewhere in the request are only details of this search."""
+        found = []
+        for clause in re.split(r"[.;!?\n]+|,|\bbut\b", request):
+            if not clause.strip():
+                continue
+            kind = "stated" if self.PREFERENCE_CUE.search(clause) else "request_detail"
+            c, t = self.understand(clause), clause.lower()
+            for key in ["brands", "form_factor", "condition", "noise_cancelling", "priority"]:
+                if c.get(key) is not None:
+                    value = ", ".join(c[key]) if key == "brands" else str(c[key]).lower() if type(c[key]) is bool else c[key]
+                    found.append({"key": key, "value": value, "kind": kind, "evidence": clause.strip()})
+            hours = re.search(r"(\d{1,3})\s*\+?\s*(?:hours?|hrs?|h)\b", t)
+            if hours and "battery" in t:
+                found.append({"key": "min_battery_hours", "value": hours[1], "kind": kind, "evidence": clause.strip()})
+            if re.search(r"\b(?:usually|typically|normally|generally|tend to)\b.*\b(?:spend|pay|budget)\b", t):
+                amounts = re.findall(r"\$\s*(\d+)|(\d+)\s*(?:dollars|usd)", t)
+                amounts = [a or b for a, b in amounts]
+                if amounts:
+                    found.append({"key": "budget_range", "value": "-".join(amounts[:2]), "kind": "stated", "evidence": clause.strip()})
+        return clean_preferences({"preferences": found[:8]}, request)
 
 
 # %% CSV information source and deterministic comparisons
@@ -803,7 +979,14 @@ def compare_offers(offers, plan):
             row["score"] = round(.55 * (1 / (1 + price / 100)) + .25 * (row["battery_hours"] or 0) / 60
                                  + .20 * int(bool(row["noise_cancelling"])), 4)
             eligible.append(row)
+    preferred = c.get("preferred_brands") or []
+    for row in eligible:
+        row["preferred_brand"] = bool(preferred) and brand_matches(row, preferred)
+
     def order(row):
+        return (not row["preferred_brand"], *rank(row))
+
+    def rank(row):
         price = Decimal(row["total_price"])
         if p.sort_by == "price":
             return (price, row["offer_id"])
@@ -848,7 +1031,8 @@ NODE_AGENT = {"understand": "planner", "retrieve_memory": "planner", "plan_searc
               "compare_offers": "planner", "recommend": "planner", "researcher": "researcher",
               "reviewer": "reviewer", "prepare_share": "reviewer", "publish_deal": "reviewer",
               "clarify": "human", "approve_purchase": "human", "approve_memory": "human", "approve_share": "human",
-              "form_memory": "memory", "save_memory": "memory", "finish_memory": "memory"}
+              "form_memory": "memory", "save_memory": "memory", "finish_memory": "memory",
+              "learn_preferences": "planner", "infer_preferences": "planner"}
 
 
 def agent_view(state, role):
@@ -891,9 +1075,35 @@ def namespace(user_id):
 DEALS = ("shared", "deals")
 
 
+def purchases_namespace(user_id):
+    return ("users", user_id, "purchases")
+
+
 def records(store, user_id, history=False):
-    data = [{"memory_id": item.key, **item.value} for item in store.search(namespace(user_id), limit=1000)]
+    # Records written before automatic memory were all approved statements by the user.
+    data = [{"memory_id": item.key, "source": "stated", "how": "approved", "source_request": None,
+             "saved_at": item.value.get("approved_at") or item.value.get("observed_at"), **item.value}
+            for item in store.search(namespace(user_id), limit=1000)]
     return sorted([r for r in data if history or r["status"] == "active"], key=lambda r: r["observed_at"])
+
+
+MEMORY_IMPORTANCE = {"stated": .8, "inferred": .5}
+
+
+def put_memory(store, user_id, memory_id, key, value, *, source, how, thread_id, request):
+    """Write one preference and supersede every earlier active record for the same key (history is kept)."""
+    scope = memory_scope(key)
+    old = [r for r in records(store, user_id) if r["key"] == key]
+    stamp = now()
+    store.put(namespace(user_id), memory_id, {
+        "key": key, "value": value, "memory_type": "semantic", "text": memory_text(key, value, scope), "scope": scope,
+        "importance": MEMORY_IMPORTANCE[source], "source": source, "how": how, "observed_at": stamp, "saved_at": stamp,
+        "approved_at": stamp if how in {"approved", "edited"} else None, "source_thread": thread_id,
+        "source_request": (request or "")[:160] or None, "status": "active", "superseded_by": None})
+    for row in old:
+        store.put(namespace(user_id), row["memory_id"], {**{k: v for k, v in row.items() if k != "memory_id"},
+                  "status": "superseded", "superseded_by": memory_id, "ended_at": stamp})
+    return [row["memory_id"] for row in old]
 
 
 def shared_deals(store, active_only=True):
@@ -1212,6 +1422,8 @@ class ShoppingState(TypedDict, total=False):
     confirmed: bool
     memory_id: str
     memory_ids: list
+    memory_updates: list[dict]
+    proposal_origin: dict
     deal_id: str
     status: str
     response: str
@@ -1232,6 +1444,7 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
 
     def understand(s):
         c = Constraints.model_validate(brain_for(s["engine"]).understand(s["request"])).model_dump()
+        c["preferred_brands"] = None  # only memory sets the brand boost
         return {"constraints": c, "status": "UNDERSTOOD", **event("understand", "Validated explicit request constraints", "llm" if s["engine"] == "gemini" else "sample_rules")}
 
     def retrieve_memory(s):
@@ -1240,7 +1453,12 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
         applied = []
         for row in chosen:
             key = row["key"]
-            if effective.get(key) is None:
+            # A remembered brand ranks those offers first (preferred_brands); it never filters. A typical
+            # budget range fills a missing budget with its upper bound. Current request text always wins.
+            target = {"brands": "preferred_brands", "budget_range": "budget"}.get(key, key)
+            if key == "brands" and effective.get("brands"):
+                continue
+            if effective.get(target) is None:
                 value = row["value"]
                 if key == "noise_cancelling":
                     value = value == "true"
@@ -1248,7 +1466,9 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
                     value = int(value)
                 elif key == "brands":
                     value = [b.strip() for b in value.split(",") if b.strip()]
-                effective[key] = value
+                elif key == "budget_range":
+                    value = float(value.split("-")[1])
+                effective[target] = value
                 applied.append(row["memory_id"])
         chosen = [{**r, "applied": r["memory_id"] in applied} for r in chosen]
         effective = Constraints.model_validate(effective).model_dump()
@@ -1256,6 +1476,78 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
         return {"ranked_memories": ranked, "selected_memories": chosen, "effective_constraints": effective,
                 "community_leads": leads,
                 **event("retrieve_memory", f"Retrieved {len(chosen)} private records; applied {len(applied)}; found {len(leads)} shared deal lead(s)", "memory_read")}
+
+    def learn_preferences(s, config):
+        """Planner: save new, explicitly stated, low-risk preferences automatically (source="stated").
+        Conflicts and sensitive, health, or third-party context wait for approval; one-off context is not saved."""
+        if s["constraints"]["category"] == "unsupported":
+            return {"memory_updates": []}
+        if not s.get("use_memory", True):
+            return {"memory_updates": [], **event("learn_preferences", "Memory is off for this search; nothing learned", "memory_proposal")}
+        thread_id = config["configurable"]["thread_id"]
+        try:
+            items = brain_for(s["engine"]).extract_preferences(s["request"])
+        except AssistantError:
+            return {"memory_updates": [], **event("learn_preferences", "Could not check this request for preferences; nothing saved", "memory_proposal")}
+        one_off, ask = memory_policy_flags(s["request"])
+        active = {r["key"]: r for r in records(store, s["user_id"])}
+        updates = []
+        for item in [i for i in items if i["kind"] == "stated"]:
+            key, value = item["key"], item["value"]
+            memory_id, current = f"auto-{thread_id}-{key}", active.get(key)
+            base = {"key": key, "value": value, "source": "stated", "evidence": item["evidence"]}
+            if store.get(namespace(s["user_id"]), memory_id):  # saved on an earlier pass of this thread
+                updates.append({**base, "action": "saved", "memory_id": memory_id})
+            elif one_off:
+                updates.append({**base, "action": "skipped", "reason": "One-off context (this time, today, a gift) is not remembered."})
+            elif ask:
+                updates.append({**base, "action": "needs_approval", "reason": ask, "replaces": current["value"] if current else None})
+            elif current and current["source"] != "inferred" and current["value"].lower() == value.lower():
+                updates.append({**base, "action": "kept", "memory_id": current["memory_id"], "reason": "Already saved."})
+            elif current and current["source"] != "inferred":
+                updates.append({**base, "action": "needs_approval", "replaces": current["value"],
+                                "reason": f"This differs from your saved preference ({current['value']})."})
+            else:  # new, or replaces an inferred preference: stated always beats inferred
+                put_memory(store, s["user_id"], memory_id, key, value, source="stated", how="auto",
+                           thread_id=thread_id, request=s["request"])
+                updates.append({**base, "action": "saved", "memory_id": memory_id, "replaces": current["value"] if current else None})
+        counts = {a: sum(u["action"] == a for u in updates) for a in ["saved", "needs_approval", "skipped"]}
+        detail = (f"Remembered {counts['saved']} stated preference(s); {counts['needs_approval']} need your approval; "
+                  f"{counts['skipped']} one-off not saved") if updates else "No stated preference to remember"
+        return {"memory_updates": updates, **event("learn_preferences", detail, "memory_write" if counts["saved"] else "memory_proposal")}
+
+    def infer_preferences(s, config):
+        """Planner: after an approved purchase, infer a brand or fit bought at least twice (source="inferred",
+        lower importance). Never overrides a stated preference."""
+        if not s.get("use_memory", True):
+            return event("infer_preferences", "Memory is off for this search; purchase not used for preferences", "memory_proposal")
+        thread_id = config["configurable"]["thread_id"]
+        offer = s["proposed_action"]["offer"]
+        store.put(purchases_namespace(s["user_id"]), thread_id, {**{k: offer.get(k) for k in
+                  ["product_name", "brand", "form_factor", "condition", "retailer", "total_price"]}, "purchased_at": now()})
+        bought = [i.value for i in store.search(purchases_namespace(s["user_id"]), limit=1000)]
+        active = {r["key"]: r for r in records(store, s["user_id"])}
+        updates = list(s.get("memory_updates") or [])
+        for key, field in [("brands", "brand"), ("form_factor", "form_factor")]:
+            counts = collections.Counter(b[field] for b in bought if b.get(field)).most_common()
+            if not counts or counts[0][1] < 2 or (len(counts) > 1 and counts[1][1] == counts[0][1]):
+                continue
+            try:
+                value = canonical_memory_value(key, counts[0][0])
+            except ValueError:
+                continue
+            current = active.get(key)
+            if current and (current["source"] != "inferred" or current["value"].lower() == value.lower()):
+                continue  # stated beats inferred; an identical inference changes nothing
+            memory_id = f"inferred-{thread_id}-{key}"
+            put_memory(store, s["user_id"], memory_id, key, value, source="inferred", how="auto",
+                       thread_id=thread_id, request=f"{counts[0][1]} approved purchases of {value}")
+            updates.append({"key": key, "value": value, "source": "inferred", "action": "saved", "memory_id": memory_id,
+                            "replaces": current["value"] if current else None,
+                            "reason": f"You approved {counts[0][1]} purchases of {value}."})
+        added = len(updates) - len(s.get("memory_updates") or [])
+        return {"memory_updates": updates, **event("infer_preferences", f"Recorded the approved purchase; inferred {added} preference(s)",
+                                                    "memory_write")}
 
     def ready(s):
         if s["constraints"]["category"] == "unsupported":
@@ -1357,14 +1649,17 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
         return {"status": "NEEDS_INFORMATION", "response": "A positive USD budget is required. Start a new search with a budget.", **event("insufficient", "Stopped after two clarification attempts")}
 
     def form_memory(s):
-        # Deterministic guards precede semantic model judgment.
         text = s["request"].lower()
-        if any(w in text for w in ["password", "credit card", "medical", "roommate", "api key"]):
-            p = MemoryProposal(decision="HUMAN_REVIEW", reason="Sensitive or third-party information is outside this preference store.").model_dump()
-        elif any(w in text for w in ["this purchase", "this week", "right now", "error 503", "today only"]):
+        one_off, ask = memory_policy_flags(s["request"])
+        if s.get("proposal"):  # a preference a shopping run flagged for review; it still needs approval below
+            p = validate_memory(s["proposal"])
+        # Deterministic guards precede semantic model judgment.
+        elif any(w in text for w in ["password", "credit card", "medical", "roommate", "api key"]) or ask:
+            p = MemoryProposal(decision="HUMAN_REVIEW", reason=ask or "Sensitive or third-party information is outside this preference store.").model_dump()
+        elif any(w in text for w in ["this purchase", "this week", "right now", "error 503", "today only"]) or one_off:
             p = MemoryProposal(decision="TEMPORARY", reason="This is temporary context, not a general preference.").model_dump()
         else:
-            p = validate_memory(brain_for(s["engine"]).form_memory(s["request"]))
+            p = safe_memory_proposal(brain_for(s["engine"]).form_memory(s["request"]))
         keys = {p.get("key")} | {i["key"] for i in p.get("also", [])}
         old = [r for r in records(store, s["user_id"]) if r["key"] in keys]
         return {"proposal": p, "previous_memories": old, "status": "MEMORY_PROPOSED",
@@ -1389,18 +1684,20 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
         if any(store.get(namespace(s["user_id"]), i) for i in ids):  # resumed after a completed write
             return {"memory_id": ids[0], "status": "MEMORY_SAVED"}
         saved, kept, superseded = [], [], 0
+        origin = s.get("proposal_origin") or {}
         for memory_id, (key, value, scope) in zip(ids, items):
             old = [r for r in records(store, s["user_id"]) if r["key"] == key and r["scope"] == scope]
-            duplicate = next((r for r in old if r["value"] == value), None)
+            duplicate = next((r for r in old if r["value"] == value and r["source"] != "inferred"), None)
             if duplicate:
                 kept.append(duplicate["memory_id"])
                 continue
             record = {"key": key, "value": value, "memory_type": p["memory_type"], "text": memory_text(key, value, scope),
-                      "scope": scope, "importance": p["importance"], "observed_at": now(), "approved_at": now(),
-                      "source_thread": thread_id, "status": "active", "superseded_by": None}
+                      "scope": scope, "importance": p["importance"], "observed_at": now(), "approved_at": now(), "saved_at": now(),
+                      "source": "stated", "how": "approved", "source_request": (origin.get("request") or s["request"])[:160],
+                      "source_thread": origin.get("thread_id") or thread_id, "status": "active", "superseded_by": None}
             store.put(namespace(s["user_id"]), memory_id, record)
             for row in old:
-                store.put(namespace(s["user_id"]), row["memory_id"], {k: v for k, v in {**row, "status": "superseded", "superseded_by": memory_id}.items() if k != "memory_id"})
+                store.put(namespace(s["user_id"]), row["memory_id"], {k: v for k, v in {**row, "status": "superseded", "superseded_by": memory_id, "ended_at": now()}.items() if k != "memory_id"})
             saved.append(memory_id)
             superseded += len(old)
         if not saved:
@@ -1464,6 +1761,7 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
                 **event("finish_share", "No shared write")}
 
     nodes = {"intake": intake, "understand": understand, "retrieve_memory": retrieve_memory,
+        "learn_preferences": learn_preferences, "infer_preferences": infer_preferences,
         "clarify": clarify, "plan_search": plan_search, "researcher": researcher, "reviewer": reviewer,
         "compare_offers": compare, "recommend": recommend, "approve_purchase": approve_purchase,
         "confirm_purchase": confirm_purchase, "cancel_purchase": cancel_purchase, "no_matches": no_matches,
@@ -1477,7 +1775,8 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
     g.add_edge(START, "intake")
     g.add_conditional_edges("intake", lambda s: s["mode"], {"shop": "understand", "remember": "form_memory", "share": "prepare_share"})
     g.add_edge("understand", "retrieve_memory")
-    g.add_conditional_edges("retrieve_memory", ready, {n: n for n in ["unsupported", "clarify", "insufficient", "plan_search"]})
+    g.add_edge("retrieve_memory", "learn_preferences")
+    g.add_conditional_edges("learn_preferences", ready, {n: n for n in ["unsupported", "clarify", "insufficient", "plan_search"]})
     g.add_edge("clarify", "understand")
     g.add_edge("plan_search", "researcher")
     g.add_edge("researcher", "reviewer")
@@ -1489,7 +1788,8 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
     g.add_conditional_edges("approve_memory", lambda s: s["approved"], {True: "save_memory", False: "finish_memory"})
     g.add_conditional_edges("prepare_share", lambda s: s["status"] == "SHARE_PROPOSED", {True: "approve_share", False: "finish_share"})
     g.add_conditional_edges("approve_share", lambda s: s["approved"], {True: "publish_deal", False: "finish_share"})
-    for name in ["confirm_purchase", "cancel_purchase", "no_matches", "unsupported", "insufficient", "save_memory", "finish_memory", "publish_deal", "finish_share"]:
+    g.add_edge("confirm_purchase", "infer_preferences")
+    for name in ["infer_preferences", "cancel_purchase", "no_matches", "unsupported", "insufficient", "save_memory", "finish_memory", "publish_deal", "finish_share"]:
         g.add_edge(name, END)
     return g.compile(checkpointer=checkpointer if checkpointer is not None else InMemorySaver(), store=store)
 
@@ -1501,6 +1801,7 @@ def remember_suggestion(values, active):
         return None
     c = values.get("constraints") or {}
     saved = {(r["key"], r["value"].lower()) for r in active}
+    handled = {u["key"] for u in values.get("memory_updates") or []}  # saved, waiting for approval, or one-off
     prefs = {}
     if c.get("brands") and ("brands", ", ".join(c["brands"]).lower()) not in saved:
         prefs["brands"] = ", ".join(c["brands"])
@@ -1509,6 +1810,7 @@ def remember_suggestion(values, active):
             prefs[key] = c[key]
     if c.get("noise_cancelling") is not None and ("noise_cancelling", str(c["noise_cancelling"]).lower()) not in saved:
         prefs["noise_cancelling"] = str(c["noise_cancelling"]).lower()
+    prefs = {k: v for k, v in prefs.items() if k not in handled}
     if not prefs:
         return None
     brand = " or ".join(prefs["brands"].split(", ")) + " " if "brands" in prefs else ""
@@ -1528,19 +1830,36 @@ class ThreadRegistry:
         self.conn, self.rows, self.lock = conn, {}, threading.RLock()  # one connection, many web threads
         if conn is not None:
             conn.execute("CREATE TABLE IF NOT EXISTS scout_threads (thread_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, "
-                         "mode TEXT NOT NULL, request TEXT NOT NULL, data_source TEXT, created_at TEXT NOT NULL)")
+                         "mode TEXT NOT NULL, request TEXT NOT NULL, data_source TEXT, created_at TEXT NOT NULL, error TEXT)")
+            if "error" not in {row[1] for row in conn.execute("PRAGMA table_info(scout_threads)")}:
+                conn.execute("ALTER TABLE scout_threads ADD COLUMN error TEXT")  # databases from before this column
             conn.commit()
 
     def add(self, thread_id, user_id, mode, request, data_source):
         with self.lock:
             if self.owner(thread_id) is not None:
                 raise ValueError("A new request requires a new thread ID.")
-            row = (thread_id, user_id, mode, request[:300], data_source, now())
+            row = (thread_id, user_id, mode, request[:300], data_source, now(), None)
             if self.conn is None:
                 self.rows[thread_id] = row
             else:
-                self.conn.execute("INSERT INTO scout_threads VALUES (?,?,?,?,?,?)", row)
+                self.conn.execute("INSERT INTO scout_threads VALUES (?,?,?,?,?,?,?)", row)
                 self.conn.commit()
+
+    def set_error(self, thread_id, error):
+        with self.lock:
+            if self.conn is None:
+                self.rows[thread_id] = (*self.rows[thread_id][:6], error)
+            else:
+                self.conn.execute("UPDATE scout_threads SET error=? WHERE thread_id=?", (error, thread_id))
+                self.conn.commit()
+
+    def error(self, thread_id):
+        with self.lock:
+            if self.conn is None:
+                return self.rows.get(thread_id, (None,) * 7)[6]
+            row = self.conn.execute("SELECT error FROM scout_threads WHERE thread_id=?", (thread_id,)).fetchone()
+            return row[0] if row else None
 
     def owner(self, thread_id):
         with self.lock:
@@ -1551,12 +1870,13 @@ class ThreadRegistry:
             return row[0] if row else None
 
     def list(self, user_id, limit=30):
-        keys = ["thread_id", "user_id", "mode", "request", "data_source", "created_at"]
+        keys = ["thread_id", "user_id", "mode", "request", "data_source", "created_at", "error"]
         with self.lock:
             if self.conn is None:
                 rows = [r for r in self.rows.values() if r[1] == user_id]
             else:
-                rows = self.conn.execute("SELECT * FROM scout_threads WHERE user_id=?", (user_id,)).fetchall()
+                rows = self.conn.execute("SELECT thread_id, user_id, mode, request, data_source, created_at, error "
+                                         "FROM scout_threads WHERE user_id=?", (user_id,)).fetchall()
         return [dict(zip(keys, r)) for r in sorted(rows, key=lambda r: r[5], reverse=True)[:limit]]
 
     def get(self, thread_id):
@@ -1581,7 +1901,7 @@ def open_persistence(db_path):
     store_conn.isolation_level = None
     store = SqliteStore(store_conn)
     store.setup()
-    return saver, store, ThreadRegistry(connect())
+    return saver, store, ThreadRegistry(connect()), AccountStore(connect())
 
 
 # %% Application service shared by CLI, notebook, tests, and web frontend
@@ -1592,9 +1912,9 @@ class ShoppingService:
         self.search_keys = {k: v for k, v in keys.items() if v}
         self.db_path = db_path
         if db_path:
-            checkpointer, self.store, self.threads = open_persistence(db_path)
+            checkpointer, self.store, self.threads, self.accounts = open_persistence(db_path)
         else:
-            checkpointer, self.store, self.threads = InMemorySaver(), InMemoryStore(), ThreadRegistry()
+            checkpointer, self.store, self.threads, self.accounts = InMemorySaver(), InMemoryStore(), ThreadRegistry(), AccountStore()
         self.sample = SampleBrain(catalog_path)
         self.live = None
         self.lock = threading.RLock()
@@ -1647,12 +1967,18 @@ class ShoppingService:
         return faults
 
     def _run(self, user_id, thread_id, payload_or_command):
+        self.threads.set_error(thread_id, None)
         try:
             self.app.invoke(payload_or_command, config=self.config(thread_id))
         except AssistantError as exc:
-            result = self.snapshot(user_id, thread_id)
-            result["error"], result["status"] = str(exc), "ERROR"
-            return result
+            self.threads.set_error(thread_id, str(exc))
+            return self.snapshot(user_id, thread_id)
+        except ValueError as exc:
+            self.threads.set_error(thread_id, str(exc)[:300])
+            raise
+        except Exception:
+            self.threads.set_error(thread_id, "The workflow could not finish. No unapproved action was taken.")
+            raise
         return self.snapshot(user_id, thread_id)
 
     def start(self, user_id, request, mode="shop", engine="gemini", use_memory=True, thread_id=None,
@@ -1697,10 +2023,13 @@ class ShoppingService:
 
     def snapshot(self, user_id, thread_id):
         if self.threads.owner(thread_id) != user_id:
-            raise ValueError("Thread not found for this user.")
+            raise NotFoundError("Thread not found.")
         snap = self.app.get_state(self.config(thread_id))
         pending = [i.value for task in snap.tasks for i in task.interrupts]
         values = snap.values
+        error = self.threads.error(thread_id)
+        if error:
+            values = {**values, "error": error, "status": "ERROR"}
         return {**values, "thread_id": thread_id, "next": list(snap.next), "pending": pending[0] if pending else None,
                 "remember_suggestion": remember_suggestion(values, records(self.store, user_id)),
                 "engine_label": "Gemini" if values.get("engine") == "gemini" else "Sample engine (no LLM)",
@@ -1711,8 +2040,78 @@ class ShoppingService:
         rows = self.threads.list(user_id)
         for row in rows:
             values = self.app.get_state(self.config(row["thread_id"])).values
-            row["status"] = values.get("status", "UNKNOWN")
+            row["status"] = "ERROR" if row.pop("error") else values.get("status", "UNKNOWN")
         return rows
+
+    # --- Private memory, changed directly by its owner (the Memory tab). History is kept unless forgotten.
+    def memory_record(self, user_id, memory_id):
+        item = self.store.get(namespace(user_id), memory_id)
+        if item is None:
+            raise NotFoundError("Preference not found.")
+        return next(r for r in records(self.store, user_id, history=True) if r["memory_id"] == memory_id)
+
+    def _end_memory(self, user_id, row, status):
+        self.store.put(namespace(user_id), row["memory_id"], {**{k: v for k, v in row.items() if k != "memory_id"},
+                       "status": status, "ended_at": now()})
+
+    def undo_memory(self, user_id, memory_id):
+        """Undo an automatic save: the record becomes "undone" and whatever it replaced is active again."""
+        with self.lock:
+            row = self.memory_record(user_id, memory_id)
+            if row["status"] != "active" or row["how"] != "auto":
+                raise ValueError("Only an active, automatically saved preference can be undone.")
+            self._end_memory(user_id, row, "undone")
+            for old in records(self.store, user_id, history=True):
+                if old["superseded_by"] == memory_id and old["status"] == "superseded":
+                    self.store.put(namespace(user_id), old["memory_id"], {**{k: v for k, v in old.items() if k not in {"memory_id", "ended_at"}},
+                                   "status": "active", "superseded_by": None})
+            return records(self.store, user_id, history=True)
+
+    def delete_memory(self, user_id, memory_id):
+        with self.lock:
+            row = self.memory_record(user_id, memory_id)
+            if row["status"] != "active":
+                raise ValueError("That preference is no longer active.")
+            self._end_memory(user_id, row, "deleted")
+            return records(self.store, user_id, history=True)
+
+    def edit_memory(self, user_id, memory_id, value):
+        """The owner's edit is an explicit statement: a new stated record supersedes the old one."""
+        with self.lock:
+            row = self.memory_record(user_id, memory_id)
+            if row["status"] != "active":
+                raise ValueError("That preference is no longer active.")
+            value = canonical_memory_value(row["key"], value)
+            if value != row["value"] or row["source"] == "inferred":
+                put_memory(self.store, user_id, "edit-" + uuid4().hex, row["key"], value, source="stated", how="edited",
+                           thread_id=row["source_thread"], request=row.get("source_request"))
+            return records(self.store, user_id, history=True)
+
+    def forget_all(self, user_id):
+        """Erase every private preference (with its history) and the purchase record used for inferences."""
+        with self.lock:
+            removed = 0
+            for ns in [namespace(user_id), purchases_namespace(user_id)]:
+                for item in self.store.search(ns, limit=10000):
+                    self.store.delete(ns, item.key)
+                    removed += 1
+            return removed
+
+    def review_preference(self, user_id, source_thread_id, key, thread_id=None):
+        """Open the normal memory approval for a preference a shopping run did not save on its own."""
+        with self.lock:
+            source = self.snapshot(user_id, source_thread_id)
+            update = next((u for u in source.get("memory_updates") or [] if u["key"] == key and u["action"] == "needs_approval"), None)
+            if update is None:
+                raise NotFoundError("No preference from that search is waiting for review.")
+            proposal = validate_memory({"decision": "STORE", "key": key, "value": update["value"], "scope": memory_scope(key),
+                                        "reason": update["reason"]})
+            thread_id = thread_id or uuid4().hex
+            statement = f"Review: {memory_text(key, proposal['value'], proposal['scope'])}"
+            self.threads.add(thread_id, user_id, "remember", statement, None)
+            return self._run(user_id, thread_id, {"user_id": user_id, "mode": "remember", "engine": "sample",
+                             "request": source["request"], "audit_log": [], "proposal": proposal,
+                             "proposal_origin": {"thread_id": source_thread_id, "request": source["request"][:160]}})
 
     def deals(self):
         return shared_deals(self.store)

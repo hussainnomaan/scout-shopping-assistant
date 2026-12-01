@@ -15,8 +15,9 @@ ITS 58100 · Team 1 · Blas Moreno Laguna, Yasaa Usman Ahmad Khan, Mohammad Noma
 | Live product data via real APIs, CSV as fallback | Tavily (primary) → Parallel (backup) web search with failover; labeled CSV fallback when every provider fails; recorded web demo for offline runs |
 | More tools | Web search, source verification, shared price history, ZIP-based tax estimate. *Not built:* coupon checker, price-drop alerts. Rainforest/BlueCart were replaced by general web search plus verified extraction, which needs no paid retailer API. |
 | Planner, Researcher, Reviewer with per-role permissions | Implemented. Researcher and Reviewer are compiled LangGraph subgraphs. Permissions are enforced by `agent_view()` (state allow-list) and `SharedStore` (namespace guard). |
-| Multiple shoppers, private namespaces, shared deal board | Implemented, with a consent interrupt before any shared write. |
-| SQLite persistence | `SqliteSaver` + `SqliteStore` + a thread registry; survives restarts, including pending approvals |
+| Multiple shoppers, private namespaces, shared deal board | Real accounts (sign-up, log-in, hashed passwords, server-side sessions); each account has its own namespace and threads; a consent interrupt before any shared write |
+| Memory that helps without a manual step | The Planner learns stated preferences automatically under a written policy, infers brand and fit from approved purchases, and shows every save with Undo |
+| SQLite persistence | `SqliteSaver` + `SqliteStore` + thread registry + users and sessions in one file; survives restarts, including pending approvals and log-ins |
 
 ## Architecture
 
@@ -28,7 +29,31 @@ See the Architecture tab, `architecture.svg` (supervisor graph), and `static/arc
   - private preference: formed in the memory path, retrieved by the Planner in a later thread, changes constraints;
   - shared deal: formed by one shopper's approved share, retrieved by another shopper's Planner as a lead, re-found by their Researcher;
   - price history: formed by the Reviewer from verified offers, used for later price insights for any shopper.
-* **Thread state vs reusable memory:** checkpoints per `thread_id`; memory in store namespaces keyed by user or `shared`.
+* **Thread state vs reusable memory:** checkpoints per `thread_id`; memory in store namespaces keyed by account or `shared`.
+
+## Database
+
+One SQLite file (`data/scout.db`):
+
+| Table / namespace | Contents |
+| --- | --- |
+| `scout_users` | Account ID, unique username or email, display name, per-user salt, scrypt password hash, created time |
+| `scout_sessions` | SHA-256 of each session token, account, created and expiry times (7 days) |
+| `scout_threads` | Which account owns each thread, its mode and request, and any error it stopped with |
+| store `("users", account, "shopping")` | Preferences with source (stated / inferred), how saved (auto / approved / edited), importance, source thread and request, status, and history |
+| store `("users", account, "purchases")` | Approved simulated purchases, used only to infer preferences |
+| store `("shared", "deals")`, `("shared", "price_history", …)` | Shared, anonymous deals and price observations |
+| `checkpoints`, `writes` | LangGraph thread state |
+
+Data from the earlier simulated shoppers (`shopper-001`…) is kept but is not attached to any account.
+
+## Memory policy
+
+After each search the Planner extracts preferences (Gemini with a strict schema, then Python validation; labeled rules offline). New, low-risk, explicitly stated preferences ("Sony preferred", "I like over-ear") are saved automatically with `source="stated"` and the thread as provenance. A brand or fit bought at least twice in approved purchases is saved with `source="inferred"` and lower importance, and a stated preference always beats an inferred one. A change to a saved stated preference, or anything health-related, sensitive, or about other people, is never saved automatically: the shopper reviews it through the existing memory approval interrupt. One-off context ("this time", "today", a gift) is not saved. Results show **Remembered: prefers Sony · Undo**. The Memory tab lists source, save time, and originating search, with edit, delete, and forget everything. Superseded records keep `status="superseded"`. A remembered brand boosts ranking; it never filters.
+
+## Accounts
+
+Every API route takes the account from an `HttpOnly`, `SameSite=Strict` session cookie on the server. No route accepts a user ID. Another account's threads, approvals, and memories return 404. Logins are rate-limited. Gemini and search keys are server-wide and never reach the browser.
 
 ## Failure handling (head start on the Final Project)
 
@@ -44,13 +69,13 @@ See the Architecture tab, `architecture.svg` (supervisor graph), and `static/arc
 
 ## Test evidence
 
-`python project_tests.py` → 56 passing checks (see `evidence/project2_test_output.txt`). `python run_demo.py --project2` → 13 passing captured scenarios (`evidence/project2-sample-web_demo/`). Browser screenshots: `evidence/project2-browser/`.
+`python project_tests.py` → 81 passing checks, including accounts, cross-account isolation on every endpoint, and the memory policy (`evidence/project2_test_output.txt`). `python run_demo.py --project2` → 13 passing captured scenarios (`evidence/project2-sample-web_demo/`). Browser screenshots: `evidence/project2-browser/`.
 
-To do before submission: one live run with Gemini and a Tavily key (`run_demo.py --project2 --source web --server … --engine gemini`), committed as `evidence/project2-gemini-web/`.
+Live Gemini + Tavily: `tools/check_live.py` passes every step, and a two-account walkthrough (A states "Sony preferred", Sony is saved automatically, A's next search applies it, B sees none of it) ran live through the webapp on 30 Nov 2026. To do before submission: commit one `run_demo.py --project2 --source web --server … --engine gemini` capture as `evidence/project2-gemini-web/`, and refresh the browser screenshots (they predate accounts).
 
 ## Limitations
 
-See the README's Limitations section. Main ones: simulated identities; extraction is limited by page text; prices are verified against the page, not a retailer API; tax is estimated; injection detection is pattern-based (with structural safeguards).
+See the README's Limitations section. Main ones: local accounts without email verification or password reset; the memory policy's guard words are keyword lists that err towards asking; extraction is limited by page text; prices are verified against the page, not a retailer API; tax is estimated; injection detection is pattern-based (with structural safeguards); Gemini's free tier allows about two live searches per minute.
 
 ## Member contributions (proposed — confirm with the team)
 

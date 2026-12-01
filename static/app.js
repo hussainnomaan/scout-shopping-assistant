@@ -5,18 +5,17 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&
 const icon = (name, cls = '') => `<svg class="${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const money = v => v == null ? 'Unknown' : new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(Number(v));
 const label = v => String(v || '').replaceAll('_',' ');
-const state = {view:'shop',engine:'gemini',meta:{},offers:[],memories:[],graph:null,graphSource:null,run:null,memoryRun:null,shareRun:null,lastRun:null,busy:false,prompt:'',memoryDraft:'',useMemory:true,search:'',condition:'all',stock:'all',showHistory:false,selectedNode:'understand',dataSource:null,fault:'',threads:[],deals:{deals:[]}};
-const requestedUser = new URLSearchParams(location.search).get('user');
-const USER = /^[a-zA-Z0-9_-]{1,60}$/.test(requestedUser||'') ? requestedUser : 'shopper-001';
+const state = {me:null,editingMemory:null,view:'shop',engine:'gemini',meta:{},offers:[],memories:[],graph:null,graphSource:null,run:null,memoryRun:null,shareRun:null,lastRun:null,busy:false,prompt:'',memoryDraft:'',useMemory:true,search:'',condition:'all',stock:'all',showHistory:false,selectedNode:'understand',dataSource:null,fault:'',threads:[],deals:{deals:[]}};
 const pages = {shop:'Shopping assistant',catalog:'Product catalog',memory:'Memory',deals:'Shared deals',architecture:'Architecture'};
-const SHOPPERS = ['shopper-001','shopper-002','shopper-003'];
-const initials = u => u==='shopper-001'?'BL':u.startsWith('shopper-')?'S'+u.slice(-1):u.slice(0,2).toUpperCase();
+const myInitials = () => state.me?.initials || '··';
 const AGENT_LABEL = {planner:'Planner',researcher:'Researcher',reviewer:'Reviewer',human:'You',memory:'Memory',system:'Graph'};
 const FAULT_LABEL = {'':'No failure',provider_timeout:'Primary search provider times out',all_providers_down:'All search providers down',prompt_injection:'Page with a prompt injection',stale_results:'Stale prices on first search',bad_extraction:'Researcher misreads a price'};
 const host = url => {try{return new URL(url).hostname.replace(/^www\./,'');}catch{return url;}};
 
-async function api(path, body) {
-  const response = await fetch(path, body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+// The session cookie identifies the account; no request carries a user ID.
+async function api(path, body, method) {
+  const response = await fetch(path, body === undefined && !method ? {} : {method:method||'POST',headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+  if (response.status === 401 && !path.startsWith('/api/auth/')) { location.replace('/login'); throw new Error('Log in to continue.'); }
   const data = await response.json();
   if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Check the request fields and try again.');
   return data;
@@ -95,16 +94,16 @@ function productCard(o,{recommended=false,group=false,insight=null,tax=null}={})
   const action=group?`<button class="offer-detail" data-product="${esc(o.product_id)}">Compare offers ${icon('arrow')}</button>`:web?'':`<button class="offer-detail" data-product="${esc(o.product_id)}">${esc(o.retailer)} ${icon('arrow')}</button>`;
   return `<article class="product-card ${recommended?'recommended':''}"><div class="product-image ${esc(o.color)}">${recommended?`<span class="pick-label">${icon('spark')}Scout’s pick</span>`:''}${art(o)}</div><div class="product-info"><span class="product-brand">${esc(o.brand)} / ${esc(o.form_factor||'fit not listed')}</span><h3>${esc(o.product_name)}</h3><div class="product-features"><span>${o.noise_cancelling?'Noise cancelling':o.noise_cancelling===false?'Open to your world':'ANC not listed'}</span><span>${o.battery_hours!=null?o.battery_hours+'h battery':'Battery not listed'} · ${group?o.offer_count+' offers':esc(o.condition||'condition not listed')}</span></div><div class="product-price"><strong>${money(o.total_price)}</strong><span>${group?'from, delivered':priceLabel(o)}${tax?.supported?` · ~${money(tax.total_with_tax)} with est. tax`:''}</span></div>${badges?`<div class="card-badges">${badges}</div>`:''}${group?'':sourceLine(o)}${action}</div></article>`;
 }
-const shoppingSteps=[['understand','Understand','planner','Turn your request into requirements'],['retrieve_memory','Recall','planner','Your preferences + shared deal leads'],['plan_search','Plan','planner','Set a bounded search strategy'],['researcher','Research','researcher','Search the web or the sample catalog'],['reviewer','Review','reviewer','Verify sources, prices, and freshness'],['compare_offers','Compare','planner','Compare verified options'],['recommend','Recommend','planner','Choose one and explain why'],['approve_purchase','Your call','human','Wait for your explicit approval']];
+const shoppingSteps=[['understand','Understand','planner','Turn your request into requirements'],['retrieve_memory','Recall','planner','Your preferences + shared deal leads'],['learn_preferences','Learn','planner','Remember what you say you prefer'],['plan_search','Plan','planner','Set a bounded search strategy'],['researcher','Research','researcher','Search the web or the sample catalog'],['reviewer','Review','reviewer','Verify sources, prices, and freshness'],['compare_offers','Compare','planner','Compare verified options'],['recommend','Recommend','planner','Choose one and explain why'],['approve_purchase','Your call','human','Wait for your explicit approval']];
 function inspector(run=state.run){
   const done=new Set((run?.audit_log||[]).map(e=>e.node));const pending=new Set(run?.pending?run.next:[]);
-  return `<aside class="run-aside"><div class="inspector"><div class="inspector-title"><h2>The thinking trail</h2>${icon('flow')}</div><p class="inspector-description">A clear path to a thoughtful choice.</p><div class="workflow-steps">${shoppingSteps.map(([key,title,agent,desc],i)=>`<div class="workflow-step ${pending.has(key)?'waiting':done.has(key)?'done':''}"><span class="step-number">${done.has(key)&&!pending.has(key)?icon('check'):String(i+1).padStart(2,'0')}</span><div class="step-copy"><strong>${title} <span class="agent-chip ${agent}">${AGENT_LABEL[agent]}</span></strong><span>${desc}</span></div>${pending.has(key)?'<span class="waiting-dot"></span>':''}</div>`).join('')}</div><div class="inspector-bottom"><div class="inspector-stat"><span>Source</span><strong>${esc(run?.source_label||state.meta.data_sources?.[state.dataSource]||'')}</strong></div><div class="inspector-stat"><span>Preferences applied</span><strong>${run?.selected_memories?.filter(m=>m.applied).length||0}</strong></div><div class="inspector-stat"><span>Shared deal leads</span><strong>${run?.community_leads?.length||0}</strong></div><div class="inspector-stat"><span>Engine</span><strong>${esc(run?.engine_label||(state.engine==='gemini'?'Gemini':'Sample rules · no LLM'))}</strong></div>${run?'<button class="secondary-button" data-inspect>Inspect saved state '+icon('arrow')+'</button>':''}<button class="text-button" data-view="architecture">See the full workflow ${icon('arrow')}</button></div></div><div class="tips-card">${icon('shield','tips-icon')}<h3>You’re in the loop.</h3><p>Every saved preference, shared deal, and simulated purchase needs your approval. Agents can’t approve.</p></div>${threadsCard()}</aside>`;
+  return `<aside class="run-aside"><div class="inspector"><div class="inspector-title"><h2>The thinking trail</h2>${icon('flow')}</div><p class="inspector-description">A clear path to a thoughtful choice.</p><div class="workflow-steps">${shoppingSteps.map(([key,title,agent,desc],i)=>`<div class="workflow-step ${pending.has(key)?'waiting':done.has(key)?'done':''}"><span class="step-number">${done.has(key)&&!pending.has(key)?icon('check'):String(i+1).padStart(2,'0')}</span><div class="step-copy"><strong>${title} <span class="agent-chip ${agent}">${AGENT_LABEL[agent]}</span></strong><span>${desc}</span></div>${pending.has(key)?'<span class="waiting-dot"></span>':''}</div>`).join('')}</div><div class="inspector-bottom"><div class="inspector-stat"><span>Source</span><strong>${esc(run?.source_label||state.meta.data_sources?.[state.dataSource]||'')}</strong></div><div class="inspector-stat"><span>Preferences applied</span><strong>${run?.selected_memories?.filter(m=>m.applied).length||0}</strong></div><div class="inspector-stat"><span>Shared deal leads</span><strong>${run?.community_leads?.length||0}</strong></div><div class="inspector-stat"><span>Engine</span><strong>${esc(run?.engine_label||(state.engine==='gemini'?'Gemini':'Sample rules · no LLM'))}</strong></div>${run?'<button class="secondary-button" data-inspect>Inspect saved state '+icon('arrow')+'</button>':''}<button class="text-button" data-view="architecture">See the full workflow ${icon('arrow')}</button></div></div><div class="tips-card">${icon('shield','tips-icon')}<h3>You’re in the loop.</h3><p>Purchases and shared deals need your approval. Scout saves only preferences you state, shows them on the result, and lets you undo them.</p></div>${threadsCard()}</aside>`;
 }
 function soundwave(){return `<svg class="soundwave" viewBox="0 0 600 380" fill="none" aria-hidden="true">${Array.from({length:12},(_,i)=>`<path d="M -40 ${125+i*13} C 70 ${40+i*14},130 ${305-i*9},225 ${178+i*4} S 380 ${30+i*17},640 ${135+i*12}"/>`).join('')}</svg>`;}
 function composer(home=false){
   return `<div class="composer-wrap ${home?'home-composer':''}"><form id="shop-form" class="composer-card"><div class="composer-top">${icon('spark')}A GOOD FIND STARTS WITH YOU</div><label class="screen-reader" for="prompt">Your shopping request</label><textarea id="prompt" maxlength="2000" placeholder="I’m looking for wireless headphones under $150 for studying…" ${state.busy?'disabled':''}>${esc(state.prompt)}</textarea><div class="source-row"><label class="inline-select">${icon('search')}<span>Search</span><select id="data-source" aria-label="Where Scout searches" ${state.busy?'disabled':''}>${Object.entries(state.meta.data_sources||{}).map(([k,v])=>`<option value="${k}" ${state.dataSource===k?'selected':''}>${esc(v)}${k==='web'&&!(state.meta.search?.tavily||state.meta.search?.parallel)?' — add a key':''}</option>`).join('')}</select></label>${state.dataSource==='web_demo'?`<label class="inline-select fault">${icon('info')}<span>Failure lab</span><select id="fault" aria-label="Simulate a failure" ${state.busy?'disabled':''}>${Object.entries(FAULT_LABEL).map(([k,v])=>`<option value="${k}" ${state.fault===k?'selected':''}>${esc(v)}</option>`).join('')}</select></label>`:''}</div><div class="composer-bottom"><label class="memory-toggle"><input type="checkbox" id="use-memory" ${state.useMemory?'checked':''}>${icon('memory')}Use my preferences</label><button class="primary-button" type="submit" ${state.busy?'disabled':''}>${state.busy?'<span class="spinner"></span>':'Find my headphones '+icon('arrow')}</button></div></form><div class="prompt-chips">${[['Focused studying','Find new over-ear headphones under $150 for studying with noise cancellation.'],['On a budget','Find the cheapest wireless headphones under $90.'],['Long battery life','Find over-ear headphones under $150. Prioritize battery life.']].map(([title,prompt])=>`<button class="prompt-chip" data-prompt="${esc(prompt)}">${title} ${icon('plus')}</button>`).join('')}</div></div>`;
 }
-function constraintsRow(run){const c=run?.effective_constraints||{};return `<div class="constraints-row">${[c.brands?.length&&`Brand: ${c.brands.join(' or ')}`,c.exact_model&&`Model: ${c.exact_model}`,c.budget&&`Under ${money(c.budget)}`,c.form_factor,c.condition&&`${c.condition==='any'?'New or refurbished':c.condition}`,c.noise_cancelling===true&&'Noise cancelling',c.min_battery_hours&&`Battery ≥ ${c.min_battery_hours}h`,c.priority&&`Priority: ${label(c.priority)}`,c.zip_code&&`Ship to ${c.zip_code}`].filter(Boolean).map(v=>`<span class="pill">${esc(v)}</span>`).join('')}</div>`;}
+function constraintsRow(run){const c=run?.effective_constraints||{};return `<div class="constraints-row">${[c.brands?.length&&`Brand: ${c.brands.join(' or ')}`,c.preferred_brands?.length&&`Prefers ${c.preferred_brands.join(' or ')}`,c.exact_model&&`Model: ${c.exact_model}`,c.budget&&`Under ${money(c.budget)}`,c.form_factor,c.condition&&`${c.condition==='any'?'New or refurbished':c.condition}`,c.noise_cancelling===true&&'Noise cancelling',c.min_battery_hours&&`Battery ≥ ${c.min_battery_hours}h`,c.priority&&`Priority: ${label(c.priority)}`,c.zip_code&&`Ship to ${c.zip_code}`].filter(Boolean).map(v=>`<span class="pill">${esc(v)}</span>`).join('')}</div>`;}
 function comparisonNotes(comparison){
   const analysis=comparison.analysis;
   if(!analysis)return '';
@@ -114,7 +113,7 @@ function comparisonNotes(comparison){
 function runResult(run){
   if(!run)return '';
   const c=run.comparison||{};
-  let html=`<div class="request-bubble"><span class="avatar">${esc(initials(USER))}</span><p>${esc(run.request)}</p><span class="pill">Your request</span></div>${constraintsRow(run)}${researchNotice(run)}`;
+  let html=`<div class="request-bubble"><span class="avatar">${esc(myInitials())}</span><p>${esc(run.request)}</p><span class="pill">Your request</span></div>${constraintsRow(run)}${memoryUpdatesCard(run)}${researchNotice(run)}`;
   html+=comparisonNotes(c);
   if(run.error)return html+`<div class="error-box"><h3>This step couldn’t finish.</h3><p>${esc(run.error)}</p><button class="secondary-button" data-settings>Connection settings</button></div>`;
   if(state.busy&&!run.pending&&!run.recommendation)return html+`<div class="loading-card"><span class="spinner"></span><div><h3>Connecting the dots…</h3><p>${esc(run.audit_log?.at(-1)?.detail||'Interpreting your request…')}</p></div></div>`;
@@ -134,6 +133,43 @@ function runResult(run){
   if(c.excluded?.length||c.uncertain?.length)html+=`<details class="details-panel"><summary>Why other offers didn’t make the cut <span>${(c.excluded?.length||0)+(c.uncertain?.length||0)} offers</span></summary>${[...(c.excluded||[]),...(c.uncertain||[])].map(o=>`<div class="detail-row"><strong>${esc(o.product_name)} · ${esc(o.retailer)} · ${esc(o.offer_id)}</strong><span>${esc(o.reasons.join('; '))}</span></div>`).join('')}</details>`;
   html+=agentLog(run);
   return html+`<div class="run-meta"><span>${esc(run.engine_label)} · ${esc(run.source_label||'')} · Thread ${esc(run.thread_id?.slice(0,8))}</span><button class="subtle-link" data-export>${icon('download')}Export run</button></div>`;
+}
+function prefPhrase(m){
+ const v=String(m.value);
+ if(m.key==='brands')return `prefers ${v.split(', ').join(' or ')}`;
+ if(m.key==='form_factor')return `prefers ${v} headphones`;
+ if(m.key==='condition')return v==='any'?'new or refurbished is fine':`buys ${v} only`;
+ if(m.key==='noise_cancelling')return v==='true'?'wants noise cancelling':'noise cancelling is optional';
+ if(m.key==='min_battery_hours')return `wants at least ${v} hours of battery`;
+ if(m.key==='priority')return `prioritizes ${label(v)}`;
+ if(m.key==='budget_range'){const [lo,hi]=v.split('-');return lo==='0'?`usually spends up to $${hi}`:`usually spends $${lo}–$${hi}`;}
+ return `${label(m.key)}: ${v}`;
+}
+function memoryUpdatesCard(run){
+  const updates=run.memory_updates||[];if(!updates.length)return '';
+  const live=new Map(state.memories.map(m=>[m.memory_id,m]));
+  const rows=updates.map(u=>{
+    if(u.action==='saved'){const m=live.get(u.memory_id);const active=m?.status==='active';
+      const head=!m?'Remembered':m.status==='undone'?'Undone':m.status==='active'?'Remembered':'Remembered, since changed';
+      return `<div class="remembered-line">${icon(active?'check':'memory')}<span><strong>${head}:</strong> ${esc(prefPhrase(u))}${u.source==='inferred'?' <span class="pill amber">inferred</span>':''}${u.replaces?` <span class="muted-small">(replaced ${esc(u.replaces)})</span>`:''}${u.reason&&u.source==='inferred'?` <span class="muted-small">${esc(u.reason)}</span>`:''}</span>${active&&m.how==='auto'?`<button class="text-button" data-undo-memory="${esc(u.memory_id)}" ${state.busy?'disabled':''}>Undo</button>`:''}</div>`;}
+    if(u.action==='needs_approval')return `<div class="remembered-line ask">${icon('info')}<span><strong>Remember that you ${esc(prefPhrase(u))}?</strong> ${esc(u.reason)} Nothing is saved unless you approve.</span><button class="secondary-button" data-review-pref="${esc(u.key)}" ${state.busy?'disabled':''}>Review</button></div>`;
+    if(u.action==='skipped')return `<div class="remembered-line muted">${icon('info')}<span><strong>Not remembered:</strong> ${esc(prefPhrase(u))}. ${esc(u.reason)}</span></div>`;
+    return `<div class="remembered-line muted">${icon('check')}<span><strong>Already remembered:</strong> ${esc(prefPhrase(u))}</span></div>`;
+  }).join('');
+  return `<div class="remembered-card" aria-label="Preferences remembered from this search">${rows}</div>`;
+}
+async function undoMemory(id){
+  if(state.busy)return;
+  try{const r=await api(`/api/memories/${encodeURIComponent(id)}/undo`,{});state.memories=r.records;toast('Undone. Scout will not use that preference.');}
+  catch(error){toast(error.message);}
+  render();
+}
+async function reviewPreference(key){
+  if(state.busy||!state.run)return;
+  state.busy=true;state.memoryRun=null;navigate('memory');
+  try{await runJob(await api(`/api/runs/${state.run.thread_id}/review-preference`,{key}),'remember');}
+  catch(error){toast(error.message);}
+  finally{state.busy=false;render();document.querySelector('.memory-proposal')?.scrollIntoView({block:'center'});}
 }
 function rememberCard(run){
   const r=run.remember_suggestion;
@@ -155,11 +191,34 @@ function memoryHeadline(m){
  if(m.key==='min_battery_hours')return `At least ${v} hours of battery life.`;
  if(m.key==='priority')return `I prioritize ${label(v)}.`;
  if(m.key==='brands')return `I prefer ${v.split(', ').join(' or ')} headphones.`;
+ if(m.key==='budget_range'){const [lo,hi]=v.split('-');return lo==='0'?`I usually spend up to $${hi}.`:`I usually spend $${lo}–$${hi}.`;}
  return m.text;
 }
 function memoryView(){
- const active=state.memories.filter(m=>m.status==='active');const visible=state.showHistory?state.memories:active;
- return `<div class="page-heading memory-heading"><div><div class="page-eyebrow">A LITTLE CONTEXT GOES A LONG WAY</div><h1>A little memory.<br> A better <em>match.</em></h1><p>The things that matter to you, remembered with your say-so.</p></div><div class="memory-sculpture" aria-hidden="true"><span class="memory-tile back">${icon('headphones')}</span><span class="memory-tile front">${icon('memory')}<i></i><i></i><i></i></span><span class="sculpture-star">✳</span></div></div><div class="memory-layout"><section><div class="section-heading"><h2>Your preferences <span class="count-badge">${active.length}</span></h2><label class="history-toggle"><input id="history-toggle" type="checkbox" ${state.showHistory?'checked':''}>Show history</label></div>${visible.length?visible.map(m=>`<article class="memory-card ${m.status==='superseded'?'superseded':''}"><span class="memory-card-icon">${icon(m.key==='form_factor'?'headphones':m.key==='condition'?'box':m.key==='min_battery_hours'?'clock':'spark')}</span><div class="memory-card-copy"><div class="badge-row"><span class="mini-label">${esc(label(m.key))}</span><span class="pill ${m.status==='active'?'green':'gray'}">${icon(m.status==='active'?'check':'clock')}${esc(m.status)}</span></div><h3>${esc(memoryHeadline(m))}</h3><div class="memory-meta"><span>${esc(label(m.memory_type))} · ${esc(m.scope)}</span><span>Approved ${esc(new Date(m.approved_at).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'}))}</span></div><div class="memory-provenance">${icon('chat')}Source thread ${esc(m.source_thread.slice(0,8))} <span>· ${m.superseded_by?'Replaced by '+esc(m.superseded_by.slice(0,8)):'Available across new threads'}</span></div></div></article>`).join(''):`<div class="empty-state memory-empty">${icon('memory')}<h3>A fresh start, with room for you.</h3><p>Share a preference and review the proposal. Nothing is saved until you approve it.</p></div>`}<div class="memory-warning">${icon('info')}${state.meta.persistent?'Approved preferences carry across new threads and survive server restarts (SQLite). They are private to this shopper; other agents and shoppers can’t read them.':'Approved preferences carry across new threads in this server session. They clear when the server restarts (memory-only mode).'}</div></section><aside><form class="memory-form-panel" id="memory-form"><span class="form-symbol">${icon('plus')}</span><h2>Teach Scout a preference.</h2><p>A small detail can make your next find feel a little more you.</p><label class="field-label" for="memory-statement">What should Scout know?</label><textarea id="memory-statement" maxlength="1000" placeholder="I generally prefer over-ear headphones." ${state.busy?'disabled':''}>${esc(state.memoryDraft)}</textarea><button class="primary-button" ${state.busy?'disabled':''}>${state.busy?'<span class="spinner"></span>':'Propose a memory '+icon('arrow')}</button><div class="memory-examples"><span class="mini-label">A FEW IDEAS TO GET STARTED</span>${['I prefer Sony over-ear headphones.','I generally prefer over-ear headphones.','I generally buy new products only.','From now on, refurbished products are acceptable.','Refurbished is acceptable for this purchase.'].map(v=>`<button type="button" data-memory-example="${esc(v)}">${esc(v)} ${icon('plus')}</button>`).join('')}</div></form>${state.memoryRun?memoryResult(state.memoryRun):''}<div class="memory-promise">${icon('shield')}You review every proposal before it’s saved.</div></aside></div>`;
+ const active=state.memories.filter(m=>m.status==='active');const visible=state.showHistory?[...state.memories].reverse():active;
+ const statusPill={active:'green',superseded:'gray',deleted:'gray',undone:'gray'};
+ const howText={auto:'Saved automatically',approved:'Approved by you',edited:'Edited by you'};
+ const card=m=>{const on=m.status==='active';const thread=state.threads.find(t=>t.thread_id===m.source_thread);
+  const when=m.saved_at||m.approved_at||m.observed_at;
+  const from=m.source_request?`From “${esc(m.source_request)}”`:`From thread ${esc((m.source_thread||'').slice(0,8))}`;
+  return `<article class="memory-card ${on?'':'superseded'}"><span class="memory-card-icon">${icon(m.key==='form_factor'?'headphones':m.key==='condition'?'box':m.key==='min_battery_hours'?'clock':'spark')}</span><div class="memory-card-copy"><div class="badge-row"><span class="mini-label">${esc(label(m.key))}</span><span class="pill ${m.source==='inferred'?'amber':'green'}" title="${m.source==='inferred'?'Inferred from purchases you approved':'You said this'}">${esc(m.source||'stated')}</span><span class="pill ${statusPill[m.status]||'gray'}">${icon(on?'check':'clock')}${esc(m.status)}</span></div><h3>${esc(memoryHeadline(m))}</h3><div class="memory-meta"><span>${esc(howText[m.how]||'Saved')} · ${esc(new Date(when).toLocaleString(undefined,{day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'}))}</span>${m.importance!=null?`<span>Importance ${esc(m.importance)}</span>`:''}</div><div class="memory-provenance">${icon('chat')}${thread?`<button class="text-button" data-thread="${esc(thread.thread_id)}" data-mode="${esc(thread.mode)}">${from}</button>`:`<span>${from}</span>`}${m.superseded_by?`<span>· Replaced by a newer record</span>`:''}</div>${on?(state.editingMemory===m.memory_id?memoryEditForm(m):`<div class="memory-actions"><button class="text-button" data-edit-memory="${esc(m.memory_id)}" ${state.busy?'disabled':''}>Edit</button><button class="text-button" data-delete-memory="${esc(m.memory_id)}" ${state.busy?'disabled':''}>Delete</button>${m.how==='auto'?`<button class="text-button" data-undo-memory="${esc(m.memory_id)}" ${state.busy?'disabled':''}>Undo</button>`:''}</div>`):''}</div></article>`;};
+ return `<div class="page-heading memory-heading"><div><div class="page-eyebrow">A LITTLE CONTEXT GOES A LONG WAY</div><h1>A little memory.<br> A better <em>match.</em></h1><p>Scout remembers what you say you prefer while you shop. You can undo, edit, or delete any of it.</p></div><div class="memory-sculpture" aria-hidden="true"><span class="memory-tile back">${icon('headphones')}</span><span class="memory-tile front">${icon('memory')}<i></i><i></i><i></i></span><span class="sculpture-star">✳</span></div></div><div class="memory-layout"><section><div class="section-heading"><h2>Your preferences <span class="count-badge">${active.length}</span></h2><div class="memory-heading-actions"><label class="history-toggle"><input id="history-toggle" type="checkbox" ${state.showHistory?'checked':''}>Show history</label>${state.memories.length?`<button class="text-button danger" id="forget-all" ${state.busy?'disabled':''}>Forget everything</button>`:''}</div></div>${visible.length?visible.map(card).join(''):`<div class="empty-state memory-empty">${icon('memory')}<h3>A fresh start, with room for you.</h3><p>Say what you like while you shop (“Sony preferred”, “I like over-ear”) and Scout will remember it. Or teach it a preference here.</p></div>`}<div class="memory-warning">${icon('info')}Stated preferences are saved automatically and shown on the result with an Undo button. Changes to a saved preference, and anything that mentions health, sensitive details, or other people, wait for your approval. One-off details (“this time”, “for a gift”) are not saved. ${state.meta.persistent?'Saved in SQLite: they survive restarts.':'Memory-only mode: they clear when the server restarts.'} Private to your account.</div></section><aside><form class="memory-form-panel" id="memory-form"><span class="form-symbol">${icon('plus')}</span><h2>Teach Scout a preference.</h2><p>Prefer to check first? Propose one here and approve it before it’s saved.</p><label class="field-label" for="memory-statement">What should Scout know?</label><textarea id="memory-statement" maxlength="1000" placeholder="I generally prefer over-ear headphones." ${state.busy?'disabled':''}>${esc(state.memoryDraft)}</textarea><button class="primary-button" ${state.busy?'disabled':''}>${state.busy?'<span class="spinner"></span>':'Propose a memory '+icon('arrow')}</button><div class="memory-examples"><span class="mini-label">A FEW IDEAS TO GET STARTED</span>${['I prefer Sony over-ear headphones.','I generally buy new products only.','I usually spend $100 to $250 on headphones.','From now on, refurbished products are acceptable.','Refurbished is acceptable for this purchase.'].map(v=>`<button type="button" data-memory-example="${esc(v)}">${esc(v)} ${icon('plus')}</button>`).join('')}</div></form>${state.memoryRun?memoryResult(state.memoryRun):''}<div class="memory-promise">${icon('shield')}You review every proposal made here before it’s saved.</div></aside></div>`;
+}
+const MEMORY_CHOICES={form_factor:['over-ear','on-ear','in-ear'],condition:['new','refurbished','any'],noise_cancelling:['true','false'],priority:['balanced','price','battery','noise_cancelling']};
+function memoryEditForm(m){
+ const choices=MEMORY_CHOICES[m.key];
+ const field=choices?`<select name="value" aria-label="New value">${choices.map(c=>`<option value="${c}" ${c===m.value?'selected':''}>${esc(label(c))}</option>`).join('')}</select>`:`<input name="value" value="${esc(m.value)}" maxlength="60" aria-label="New value" placeholder="${m.key==='brands'?'Sony, Bose':m.key==='budget_range'?'100-250':'30'}">`;
+ return `<form class="memory-edit" data-memory-edit-form="${esc(m.memory_id)}">${field}<button class="primary-button">Save</button><button type="button" class="text-button" data-cancel-edit>Cancel</button></form>`;
+}
+async function memoryAction(path,body,method,message){
+ if(state.busy)return;
+ try{const r=await api(path,body,method);state.memories=r.records;state.editingMemory=null;if(message)toast(message);}
+ catch(error){toast(error.message);}
+ render();
+}
+function confirmForget(){
+ openModal(`<div class="modal-header"><h2>Forget everything?</h2><button class="icon-button" data-close aria-label="Close">${icon('close')}</button></div><p class="modal-intro">This permanently erases every preference Scout remembers for your account, with its history, and the purchase record used for inferred preferences. Your searches and shared deals are not affected.</p><div class="approval-actions"><button class="primary-button" id="confirm-forget">Forget everything</button><button class="secondary-button" data-close>Keep my preferences</button></div>`);
+ $('#confirm-forget').addEventListener('click',async()=>{$('#modal').close();await memoryAction('/api/memories/forget',{confirm:true},'POST','Scout forgot every preference for your account.');});
 }
 function memoryResult(run){
  if(run.error)return `<div class="error-box">${esc(run.error)}<button class="secondary-button" data-settings>Connection settings</button></div>`;
@@ -172,7 +231,9 @@ const nodeInfo = {
   __start__:['START','Entry point','Graph execution begins here.'],
   intake:['01','Start a thread','Initialize a fresh execution state and route shopping or memory input.'],
   understand:['02','Understand request','Gemini extracts typed constraints from explicit request text. A sample engine uses labeled rules.'],
-  retrieve_memory:['03','Retrieve memory','Read this user’s active records. Rank by relevance, importance, and recency. Current explicit constraints take precedence.'],
+  retrieve_memory:['03','Retrieve memory','Read this account’s active records. Rank by relevance, importance (stated 0.8, inferred 0.5), and recency. Current explicit constraints take precedence. A remembered brand ranks matching offers first but never filters; a typical budget fills a missing budget.'],
+  learn_preferences:['03b','Learn preferences','The Planner extracts preferences you state (Gemini with a strict schema, re-validated in Python; labeled rules offline). New, low-risk ones are saved automatically with the thread as provenance. A change to a saved preference, or anything mentioning health, sensitive details, or other people, waits for your approval. One-off context is not saved.'],
+  infer_preferences:['+','Infer from purchases','After a purchase you approve, a brand or fit you bought at least twice is saved as an inferred preference with lower importance. A stated preference always wins.'],
   clarify:['?','Clarify budget','interrupt() pauses for the missing budget. Command(resume=…) supplies the answer to the same thread.'],
   plan_search:['04','Plan the search','Gemini writes the search strategy. Python binds the exact validated filters, ranking, and result limit.'],
   researcher:['05','Researcher agent','A separate LangGraph subgraph. It receives only the plan, data source, reviewer feedback, and shared deal leads — never your identity or private memory. It writes store-style web queries with the brand and model, searches US retailer and brand-store pages first through Tavily then Parallel (failover), retries once on the wider web if those have no matching offer, withholds pages that contain prompt injections, and extracts offers with a verbatim price quote. If every provider fails it falls back to the labeled sample CSV.'],
@@ -245,7 +306,7 @@ function architectureView(){
  const event=run?.audit_log?.findLast(e=>e.node===key);
  const routes=(state.graph?.edges||[]).filter(e=>e.source===key);
  const code=detail?`${detail.kind==='builtin'?'<div class="builtin-note">LangGraph provides this marker. The code below shows its actual graph wiring; it has no custom node function.</div>':''}${sourceCodeCard(detail,`${key}:node`,detail.kind==='builtin'?'Graph wiring':'Actual node function')}${detail.reads.length||detail.writes.length?`<div class="node-state-fields">${[['Reads state directly',detail.reads],['Returns state fields',detail.writes]].map(([label,fields])=>`<div><span>${label}</span><div>${fields.length?fields.map(field=>`<code>${esc(field)}</code>`).join(''):'<span>None</span>'}</div></div>`).join('')}</div>`:''}${detail.routing?.map((r,i)=>`<details class="source-support"><summary>${esc(r.name)}</summary>${sourceCodeCard(r,`${key}:route:${i}`,'Actual graph edge')}</details>`).join('')||''}${detail.helpers.length?`<div class="support-heading">Supporting code <span>${detail.helpers.length}</span></div>${detail.helpers.map((r,i)=>`<details class="source-support"><summary>${esc(r.name)}</summary>${sourceCodeCard(r,`${key}:helper:${i}`,'Called by this node')}</details>`).join('')}`:''}`:'<p class="node-hint">Node source is unavailable. Regenerate the architecture assets.</p>';
- return `<div class="page-heading"><div><div class="page-eyebrow">BUILT TO BE UNDERSTOOD</div><h1>Every step, in the <em>open.</em></h1><p>The original LangGraph diagram. Click any node to read its Python code.</p></div><div class="architecture-actions"><button class="secondary-button" data-graph-source>${icon('flow')}Graph construction</button><button class="secondary-button" id="download-graph">${icon('download')}Export Mermaid</button></div></div><div class="architecture-layout native-architecture"><section class="graph-panel native-panel" aria-label="Native LangGraph diagram"><div class="graph-toolbar"><div><h2>Scout’s LangGraph</h2><span>${state.graph?.nodes.length||20} nodes · Native LangGraph rendering${run?' · '+esc(run.thread_id.slice(0,8)):''}</span></div><span class="native-diagram-badge">${icon('info')}Click a node to explore</span></div><div class="graph-canvas native-graph-canvas" data-zoom="${state.graphZoom||'fit'}">${graphSvg()}</div><div class="graph-bottom"><span>Original image · Native node positions · Actual Python source</span><button class="subtle-link" id="graph-zoom">${icon('search')}${state.graphZoom==='detail'?'Fit diagram':'Enlarge diagram'}</button></div></section><aside class="node-inspector native-inspector" id="node-inspector" aria-label="Selected node code and explanation"><div class="inspector-eyebrow">${icon('flow')}NODE EXPLORER<button class="subtle-link node-back" data-graph-back>Back to graph ↑</button></div><div class="node-explanation" aria-live="polite"><code class="node-id">${esc(key)}</code><div class="node-title-row"><h2>${esc(info[1])}</h2><span class="pill ${status==='pending'?'amber':status==='visited'?'green':''}">${status==='idle'?'Not executed':status==='visited'?'Executed':status==='pending'?'Waiting for you':label(status)}</span></div><p>${esc(info[2])}</p></div>${code}<div class="node-routes"><span class="mini-label">NEXT POSSIBLE STEPS</span>${routes.length?routes.map(e=>`<button data-node="${esc(e.target)}">${esc(e.target)} <span>${esc(e.label||'next')} ${icon('arrow')}</span></button>`).join(''):'<p>This branch has ended.</p>'}</div>${event?`<div class="node-event"><span class="mini-label">LATEST ACTUAL EVENT</span><p>${esc(event.detail)}</p></div>`:''}${run?'<button class="secondary-button" data-inspect-last>Inspect saved state '+icon('arrow')+'</button>':''}</aside></div><div class="architecture-principles"><article><span class="principle-icon">${icon('chat')}</span><div><h3>State follows the thread.</h3><p>${state.meta.persistent?'SqliteSaver':'InMemorySaver'} checkpoints the request, plan, research, review, and approval. An interrupt resumes that same execution${state.meta.persistent?', even after a restart':''}.</p></div><span class="pill">thread_id</span></article><article><span class="principle-icon">${icon('memory')}</span><div><h3>Memory follows you. Deals are shared.</h3><p>Private preferences live under ("users", id, "shopping") and only the Planner reads them. The shared namespace holds approved deals and price history for every shopper.</p></div><span class="pill">user_id · shared</span></article></div>${agentsTable()}<div class="architecture-bottom"><details class="details-panel"><summary>Exact graph from LangGraph <span>Mermaid source</span></summary><pre class="code-block">${esc(state.graph?.mermaid||'Loading…')}</pre></details>${Object.entries(state.graph?.agents||{}).map(([name,mmd])=>`<details class="details-panel"><summary>${esc(AGENT_LABEL[name])} subgraph <span>Diagram and Mermaid source</span></summary><img class="subgraph-image" src="/static/architecture/${esc(name)}-subgraph.png" alt="${esc(AGENT_LABEL[name])} agent subgraph rendered from LangGraph" loading="lazy"><pre class="code-block">${esc(mmd)}</pre></details>`).join('')}<details class="details-panel"><summary>Latest execution trace <span>${run?esc(run.status):'No run yet'}</span></summary>${run?(run.audit_log||[]).map(e=>`<div class="detail-row"><strong><span class="agent-chip ${esc(e.agent)}">${esc(AGENT_LABEL[e.agent]||e.agent)}</span> ${esc(e.node)}</strong><span>${esc(e.detail)}</span></div>`).join(''):'<p>Start a request to inspect its node events.</p>'}</details></div><p class="diagram-notice">The diagram is rendered from app.get_graph() of the compiled supervisor graph. The Researcher and Reviewer are separate compiled subgraphs invoked by their nodes. Source snippets are extracted from shopping_assistant.py.</p>`;
+ return `<div class="page-heading"><div><div class="page-eyebrow">BUILT TO BE UNDERSTOOD</div><h1>Every step, in the <em>open.</em></h1><p>The original LangGraph diagram. Click any node to read its Python code.</p></div><div class="architecture-actions"><button class="secondary-button" data-graph-source>${icon('flow')}Graph construction</button><button class="secondary-button" id="download-graph">${icon('download')}Export Mermaid</button></div></div><div class="architecture-layout native-architecture"><section class="graph-panel native-panel" aria-label="Native LangGraph diagram"><div class="graph-toolbar"><div><h2>Scout’s LangGraph</h2><span>${state.graph?.nodes.length||20} nodes · Native LangGraph rendering${run?' · '+esc(run.thread_id.slice(0,8)):''}</span></div><span class="native-diagram-badge">${icon('info')}Click a node to explore</span></div><div class="graph-canvas native-graph-canvas" data-zoom="${state.graphZoom||'fit'}">${graphSvg()}</div><div class="graph-bottom"><span>Original image · Native node positions · Actual Python source</span><button class="subtle-link" id="graph-zoom">${icon('search')}${state.graphZoom==='detail'?'Fit diagram':'Enlarge diagram'}</button></div></section><aside class="node-inspector native-inspector" id="node-inspector" aria-label="Selected node code and explanation"><div class="inspector-eyebrow">${icon('flow')}NODE EXPLORER<button class="subtle-link node-back" data-graph-back>Back to graph ↑</button></div><div class="node-explanation" aria-live="polite"><code class="node-id">${esc(key)}</code><div class="node-title-row"><h2>${esc(info[1])}</h2><span class="pill ${status==='pending'?'amber':status==='visited'?'green':''}">${status==='idle'?'Not executed':status==='visited'?'Executed':status==='pending'?'Waiting for you':label(status)}</span></div><p>${esc(info[2])}</p></div>${code}<div class="node-routes"><span class="mini-label">NEXT POSSIBLE STEPS</span>${routes.length?routes.map(e=>`<button data-node="${esc(e.target)}">${esc(e.target)} <span>${esc(e.label||'next')} ${icon('arrow')}</span></button>`).join(''):'<p>This branch has ended.</p>'}</div>${event?`<div class="node-event"><span class="mini-label">LATEST ACTUAL EVENT</span><p>${esc(event.detail)}</p></div>`:''}${run?'<button class="secondary-button" data-inspect-last>Inspect saved state '+icon('arrow')+'</button>':''}</aside></div><div class="architecture-principles"><article><span class="principle-icon">${icon('chat')}</span><div><h3>State follows the thread.</h3><p>${state.meta.persistent?'SqliteSaver':'InMemorySaver'} checkpoints the request, plan, research, review, and approval. An interrupt resumes that same execution${state.meta.persistent?', even after a restart':''}.</p></div><span class="pill">thread_id</span></article><article><span class="principle-icon">${icon('memory')}</span><div><h3>Memory follows you. Deals are shared.</h3><p>Private preferences live under ("users", account id, "shopping"); the account comes from your login session, and only the Planner reads them. The shared namespace holds approved deals and price history for every account, with nothing about who shared them.</p></div><span class="pill">account · shared</span></article></div>${agentsTable()}<div class="architecture-bottom"><details class="details-panel"><summary>Exact graph from LangGraph <span>Mermaid source</span></summary><pre class="code-block">${esc(state.graph?.mermaid||'Loading…')}</pre></details>${Object.entries(state.graph?.agents||{}).map(([name,mmd])=>`<details class="details-panel"><summary>${esc(AGENT_LABEL[name])} subgraph <span>Diagram and Mermaid source</span></summary><img class="subgraph-image" src="/static/architecture/${esc(name)}-subgraph.png" alt="${esc(AGENT_LABEL[name])} agent subgraph rendered from LangGraph" loading="lazy"><pre class="code-block">${esc(mmd)}</pre></details>`).join('')}<details class="details-panel"><summary>Latest execution trace <span>${run?esc(run.status):'No run yet'}</span></summary>${run?(run.audit_log||[]).map(e=>`<div class="detail-row"><strong><span class="agent-chip ${esc(e.agent)}">${esc(AGENT_LABEL[e.agent]||e.agent)}</span> ${esc(e.node)}</strong><span>${esc(e.detail)}</span></div>`).join(''):'<p>Start a request to inspect its node events.</p>'}</details></div><p class="diagram-notice">The diagram is rendered from app.get_graph() of the compiled supervisor graph. The Researcher and Reviewer are separate compiled subgraphs invoked by their nodes. Source snippets are extracted from shopping_assistant.py.</p>`;
 }
 
 function render() {
@@ -253,8 +314,10 @@ function render() {
   const diagramScroll=previousCanvas?{left:previousCanvas.scrollLeft,top:previousCanvas.scrollTop}:null;
   document.title = `Scout — ${pages[state.view]}`;
   $('#engine-label').textContent=state.engine==='gemini'?(state.meta.connected?'Gemini connected':'Connect Gemini'):'Sample · no LLM';
-  $('#profile-button').textContent=initials(USER);
-  $('#profile-button').title=`Workspace: ${USER}`;
+  $('#profile-button').textContent=myInitials();
+  $('#profile-button').title=state.me?`Signed in as ${state.me.display_name}`:'Account';
+  $('#account-name').textContent=state.me?.display_name||'';
+  $('#account-username').textContent=state.me?.username||'';
   document.querySelectorAll('.nav-item').forEach(el=>{el.classList.toggle('active',el.dataset.view===state.view);el.setAttribute('aria-current',el.dataset.view===state.view?'page':'false');});
   $('#memory-count').textContent=state.memories.filter(r=>r.status==='active').length;
   $('#deal-count').textContent=state.deals.deals.length;
@@ -267,11 +330,15 @@ function render() {
 }
 function navigate(view) {state.view=view;render();window.scrollTo({top:0,behavior:'instant'});}
 
-async function refreshMemories(){ const r=await api(`/api/memories?user_id=${USER}`);state.memories=r.records; }
+async function refreshMemories(){ const r=await api('/api/memories');state.memories=r.records; }
 
 async function runJob(job,mode) {
+  try { await pollJob(job,mode); }
+  finally { await Promise.all([refreshMemories(),refreshThreads(),refreshDeals()]).catch(()=>{}); }
+}
+async function pollJob(job,mode) {
   while(true) {
-    const data=await api(`/api/jobs/${job.job_id}?user_id=${USER}`);
+    const data=await api(`/api/jobs/${job.job_id}`);
     if(data.result) {
       const slot=mode==='remember'?'memoryRun':mode==='share'?'shareRun':'run';const prior=state[slot];
       if(data.result.pending && !prior?.pending)state.selectedNode=data.result.next?.[0]||'intake';
@@ -284,7 +351,6 @@ async function runJob(job,mode) {
     render();
     await new Promise(resolve=>setTimeout(resolve,650));
   }
-  await Promise.all([refreshMemories(),refreshThreads(),refreshDeals()]);
 }
 
 async function startRun(request,mode='shop') {
@@ -299,7 +365,7 @@ async function startRun(request,mode='shop') {
   render();
   try {
     if(mode==='shop')state.shareRun=null;
-    const job=await api('/api/runs',{user_id:USER,request,mode,engine:state.engine,use_memory:state.useMemory,data_source:state.dataSource,faults:state.dataSource==='web_demo'&&state.fault?[state.fault]:[]});
+    const job=await api('/api/runs',{request,mode,engine:state.engine,use_memory:state.useMemory,data_source:state.dataSource,faults:state.dataSource==='web_demo'&&state.fault?[state.fault]:[]});
     await runJob(job,mode);
   }catch(error){state.runError=error.message;toast(error.message);if((!state.meta.connected&&state.engine==='gemini')||/Tavily|Parallel/.test(error.message))openSettings();}
   finally{state.busy=false;render();if(mode==='remember'&&state.view==='memory'&&state.memoryRun?.pending)document.querySelector('.memory-proposal')?.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});}
@@ -309,7 +375,7 @@ async function resumeRun(value,mode='shop') {
   const run=state[mode==='remember'?'memoryRun':mode==='share'?'shareRun':'run'];
   if(state.busy||!run)return;
   state.busy=true;render();
-  try {await runJob(await api(`/api/runs/${run.thread_id}/resume`,{user_id:USER,value}),mode);}
+  try {await runJob(await api(`/api/runs/${run.thread_id}/resume`,{value}),mode);}
   catch(error){toast(error.message);}
   finally{state.busy=false;render();}
 }
@@ -375,6 +441,13 @@ function bind() {
   $('#memory-statement')?.addEventListener('input',e=>state.memoryDraft=e.target.value);
   $('#content').querySelectorAll('[data-memory-example]').forEach(b=>b.addEventListener('click',()=>{state.memoryDraft=b.dataset.memoryExample;$('#memory-statement').value=state.memoryDraft;$('#memory-statement').focus();}));
   $('#history-toggle')?.addEventListener('change',e=>{state.showHistory=e.target.checked;render();});
+  $('#content').querySelectorAll('[data-undo-memory]').forEach(b=>b.addEventListener('click',()=>undoMemory(b.dataset.undoMemory)));
+  $('#content').querySelectorAll('[data-review-pref]').forEach(b=>b.addEventListener('click',()=>reviewPreference(b.dataset.reviewPref)));
+  $('#content').querySelectorAll('[data-edit-memory]').forEach(b=>b.addEventListener('click',()=>{state.editingMemory=b.dataset.editMemory;render();$('.memory-edit [name=value]')?.focus();}));
+  $('#content').querySelectorAll('[data-cancel-edit]').forEach(b=>b.addEventListener('click',()=>{state.editingMemory=null;render();}));
+  $('#content').querySelectorAll('[data-memory-edit-form]').forEach(f=>f.addEventListener('submit',e=>{e.preventDefault();memoryAction(`/api/memories/${encodeURIComponent(f.dataset.memoryEditForm)}/edit`,{value:f.elements.value.value},'POST','Preference updated.');}));
+  $('#content').querySelectorAll('[data-delete-memory]').forEach(b=>b.addEventListener('click',()=>memoryAction(`/api/memories/${encodeURIComponent(b.dataset.deleteMemory)}`,undefined,'DELETE','Preference deleted. It stays in history.')));
+  $('#forget-all')?.addEventListener('click',confirmForget);
   $('#catalog-search')?.addEventListener('input',e=>{state.search=e.target.value;$('#catalog-grid').innerHTML=catalogGrid();$('#catalog-grid').querySelectorAll('[data-product]').forEach(b=>b.addEventListener('click',()=>productDetails(b.dataset.product)));});
   $('#condition-filter')?.addEventListener('change',e=>{state.condition=e.target.value;render();});
   $('#stock-filter')?.addEventListener('change',e=>{state.stock=e.target.value;render();});
@@ -388,7 +461,10 @@ function bind() {
 
 $('#content').addEventListener('error',e=>{const img=e.target;if(img?.classList?.contains('web-photo')){const div=document.createElement('div');div.className='product-art art-placeholder';div.setAttribute('role','img');div.setAttribute('aria-label',img.alt);div.innerHTML=icon('headphones');img.replaceWith(div);}},true);
 document.querySelectorAll('.site-header [data-view]').forEach(b=>b.addEventListener('click',()=>navigate(b.dataset.view)));
-$('#profile-button').addEventListener('click',switchShopper);
+$('#profile-button').addEventListener('click',e=>{e.stopPropagation();toggleAccountMenu();});
+$('#account-menu').addEventListener('click',e=>{const item=e.target.closest('[data-account]');if(!item)return;toggleAccountMenu(false);if(item.dataset.account==='logout')logout();else navigate('memory');});
+document.addEventListener('click',e=>{if(!e.target.closest('.account'))toggleAccountMenu(false);});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#account-menu').hidden){toggleAccountMenu(false);$('#profile-button').focus();}});
 $('#footer-architecture').addEventListener('click',()=>navigate('architecture'));
 $('#top-settings').addEventListener('click',openSettings);
 $('#engine-select').addEventListener('change',e=>{if(state.busy){e.target.value=state.engine;return toast('Wait for this run to finish before changing engines.');}state.engine=e.target.value;render();toast(state.engine==='sample'?'Sample engine selected: local rules, no LLM calls.':'Gemini selected: live model calls.');});
@@ -396,6 +472,7 @@ $('#modal').addEventListener('click',e=>{if(e.target===$('#modal')){const r=$('#
 
 async function initialize() {
   try{
+    state.me=(await api('/api/auth/me')).user;
     const [meta,catalog,graph,graphSource]=await Promise.all([api('/api/meta'),api('/api/catalog'),api('/api/architecture'),api('/static/architecture/scout-native.json').catch(()=>null)]);
     state.meta=meta;state.offers=catalog.offers;state.graph=graph;state.graphSource=graphSource;
     state.dataSource=(meta.search?.tavily||meta.search?.parallel)?'web':'web_demo';
@@ -424,7 +501,7 @@ function shareResult(run){
 async function shareDeal(){
   if(state.busy||!state.run)return;
   state.busy=true;state.shareRun={share_source:{thread_id:state.run.thread_id}};render();
-  try{await runJob(await api(`/api/runs/${state.run.thread_id}/share`,{user_id:USER}),'share');}
+  try{await runJob(await api(`/api/runs/${state.run.thread_id}/share`,{}),'share');}
   catch(error){toast(error.message);state.shareRun=null;}
   finally{state.busy=false;render();}
 }
@@ -436,14 +513,14 @@ function threadsCard(){
 async function openThread(id,mode){
   if(state.busy)return toast('Wait for the current step to finish.');
   try{
-    const run=await api(`/api/runs/${id}?user_id=${USER}`);
+    const run=await api(`/api/runs/${id}`);
     state.lastRun=run;
     if(mode==='remember'){state.memoryRun=run;navigate('memory');return;}
-    if(mode==='share'){const source=run.share_source?.thread_id;if(source){state.run=await api(`/api/runs/${source}?user_id=${USER}`);}state.shareRun=run;navigate('shop');return;}
+    if(mode==='share'){const source=run.share_source?.thread_id;if(source){state.run=await api(`/api/runs/${source}`);}state.shareRun=run;navigate('shop');return;}
     state.run=run;state.shareRun=null;navigate('shop');
   }catch(error){toast(error.message);}
 }
-async function refreshThreads(){try{state.threads=(await api(`/api/threads?user_id=${USER}`)).threads;}catch{state.threads=[];}}
+async function refreshThreads(){try{state.threads=(await api('/api/threads')).threads;}catch{state.threads=[];}}
 async function refreshDeals(){try{state.deals=await api('/api/deals');}catch{state.deals={deals:[]};}}
 function agentsTable(){
   const roles=state.meta.agents||{};
@@ -453,7 +530,13 @@ function dealsView(){
   const deals=state.deals.deals||[];
   return `<div class="page-heading"><div><div class="page-eyebrow">SHARED MEMORY, WITH CONSENT</div><h1>Good finds, <em>passed on.</em></h1><p>Deals other shoppers chose to share. Your Planner treats them as leads; the Researcher re-checks them before any can be recommended.</p></div><div class="catalog-stats"><strong>${deals.length}<span>shared deals</span></strong><strong>${state.deals.tracked_products||0}<span>products tracked</span></strong><strong>${state.deals.price_observations||0}<span>price checks</span></strong></div></div><div class="deal-grid">${deals.length?deals.map(d=>`<article class="deal-card"><div class="deal-art">${art(d)}</div><div><span class="product-brand">${esc(d.brand||'')} / ${esc(d.form_factor||'fit not listed')} · ${esc(d.condition||'')}</span><h3>${esc(d.product_name)}</h3><p>${esc(d.source_type==='catalog'?d.retailer:host(d.source))} · ${money(d.total_price)} ${priceLabel(d)}</p><div class="card-badges"><span class="pill green">${icon('check')}Verified ${esc(new Date(d.verified_at).toLocaleDateString())}</span>${d.confirmations>1?`<span class="pill">${d.confirmations} shoppers</span>`:''}<span class="pill">${esc(d.source_type==='web'?'Live web':d.source_type==='web_demo'?'Web demo':'Sample catalog')}</span></div></div></article>`).join(''):`<div class="empty-state">${icon('spark')}<h3>No shared deals yet.</h3><p>Confirm a simulated purchase, then choose “Share this deal.” Only product, retailer, price, and source are shared — never who you are.</p></div>`}</div><div class="feature-note">${icon('shield')}Shared namespace <code>("shared", "deals")</code>. Agents reach it through a store wrapper that cannot open private namespaces. Price history in <code>("shared", "price_history", …)</code> is written by the Reviewer from verified offers only.</div>`;
 }
-function switchShopper(){
-  openModal(`<div class="modal-header"><h2>Switch shopper</h2><button class="icon-button" data-close aria-label="Close">${icon('close')}</button></div><p class="modal-intro">Each simulated shopper has private preferences and threads. The deal board and price history are shared. This is a demo switch, not authentication.</p><div class="shopper-list">${SHOPPERS.map(u=>`<a class="thread-item ${u===USER?'active':''}" href="/?user=${u}"><span>${u===USER?'Current':'Switch to'}</span><strong>${esc(u)}</strong></a>`).join('')}</div>`);
+function toggleAccountMenu(open){
+  const menu=$('#account-menu');const show=open??menu.hidden;
+  menu.hidden=!show;$('#profile-button').setAttribute('aria-expanded',String(show));
+  if(show)menu.querySelector('[role=menuitem]')?.focus();
+}
+async function logout(){
+  try{await api('/api/auth/logout',{});}catch{}
+  location.replace('/login');
 }
 initialize();

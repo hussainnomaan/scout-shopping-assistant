@@ -8,6 +8,7 @@ python run_demo.py --project2 --source web --server http://127.0.0.1:8000 --engi
 import argparse
 import json
 from pathlib import Path
+import secrets
 import time
 from uuid import uuid4
 
@@ -16,16 +17,36 @@ from shopping_assistant import ROOT, ShoppingService, records
 
 
 class RemoteService:
-    def __init__(self, server, request_delay=0):
-        self.client = httpx.Client(base_url=server, timeout=55)
-        self.request_delay = request_delay
+    """Drives a running webapp the way the browser does: one signed-in account (session cookie) per demo user.
 
-    def wait(self, response):
+    The demo names its users; each name becomes a fresh account with a random password that lives only in
+    this process. The server never receives a user ID, only the session cookie of the right account.
+    """
+
+    def __init__(self, server, request_delay=0):
+        self.server, self.request_delay = server, request_delay
+        self.client = httpx.Client(base_url=server, timeout=55)  # signed in as the first demo account
+        self.accounts = {}
+
+    def as_user(self, user_id):
+        if user_id not in self.accounts:
+            client = self.client if not self.accounts else httpx.Client(base_url=self.server, timeout=55)
+            response = client.post("/api/auth/signup", json={"username": f"{user_id}-{uuid4().hex[:6]}",
+                                                              "password": secrets.token_urlsafe(18), "display_name": user_id})
+            response.raise_for_status()
+            self.accounts[user_id] = (client, response.json()["user"]["id"])
+        return self.accounts[user_id][0]
+
+    def account_id(self, user_id):
+        self.as_user(user_id)
+        return self.accounts[user_id][1]
+
+    def wait(self, client, response):
         response.raise_for_status()
         job_id = response.json()["job_id"]
         deadline = time.monotonic() + 160
         while time.monotonic() < deadline:
-            data = self.client.get(f"/api/jobs/{job_id}", params={"user_id": self.user_id}).json()
+            data = client.get(f"/api/jobs/{job_id}").json()
             if data["state"] == "error":
                 raise RuntimeError(data["error"])
             if data["state"] == "complete":
@@ -34,25 +55,25 @@ class RemoteService:
         raise TimeoutError("Scenario exceeded its execution limit.")
 
     def start(self, user_id, request, mode="shop", engine="sample", use_memory=True, data_source="catalog", faults=()):
-        self.user_id = user_id
+        client = self.as_user(user_id)
         if engine == "gemini" and self.request_delay:
             time.sleep(self.request_delay)
-        return self.wait(self.client.post("/api/runs", json={"user_id":user_id,"request":request,"mode":mode,"engine":engine,
-                                                             "use_memory":use_memory,"data_source":data_source,"faults":list(faults)}))
+        return self.wait(client, client.post("/api/runs", json={"request": request, "mode": mode, "engine": engine,
+                                                                "use_memory": use_memory, "data_source": data_source, "faults": list(faults)}))
 
     def share(self, user_id, thread_id):
-        self.user_id = user_id
-        return self.wait(self.client.post(f"/api/runs/{thread_id}/share", json={"user_id":user_id}))
+        client = self.as_user(user_id)
+        return self.wait(client, client.post(f"/api/runs/{thread_id}/share"))
 
     def deals(self):
         return self.client.get("/api/deals").json()["deals"]
 
     def resume(self, user_id, thread_id, value):
-        self.user_id = user_id
-        return self.wait(self.client.post(f"/api/runs/{thread_id}/resume",json={"user_id":user_id,"value":value}))
+        client = self.as_user(user_id)
+        return self.wait(client, client.post(f"/api/runs/{thread_id}/resume", json={"value": value}))
 
     def memory(self, user_id):
-        return self.client.get("/api/memories", params={"user_id":user_id}).json()["records"]
+        return self.as_user(user_id).get("/api/memories").json()["records"]
 
 
 def demonstrate(service, engine="sample", user_id="demo-student", on_record=None, existing=None):
@@ -181,10 +202,10 @@ if __name__ == "__main__":
         (folder/"scenarios.json").write_text(json.dumps(results,indent=2),encoding="utf-8")
         (folder/"scenario_output.txt").write_text("\n".join(checks)+"\n",encoding="utf-8")
     service = RemoteService(args.server,args.request_delay) if args.server else ShoppingService()
+    if args.continue_evidence and args.server:
+        parser.error("--continue-evidence cannot sign back in to the earlier demo account (its password is never saved). Run a fresh demonstration.")
     existing = json.loads((folder/"scenarios.json").read_text()) if args.continue_evidence else None
     user_id = existing["normal_paused"]["user_id"] if existing else "demo-"+uuid4().hex[:10]
-    if existing and (not args.server or not service.memory(user_id)):
-        parser.error("Continue requires the same running server with its original memory. Otherwise run a fresh demonstration.")
     metadata = {"engine": args.engine, "user_id": user_id,
                 "model": service.client.get('/api/meta').json()['model'] if args.server else 'sample-rules',
                 "continued_from_saved_states": bool(existing)}

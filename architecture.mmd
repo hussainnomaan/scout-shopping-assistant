@@ -8,6 +8,8 @@ graph TD;
 	intake(intake)
 	understand(understand)
 	retrieve_memory(retrieve_memory)
+	learn_preferences(learn_preferences)
+	infer_preferences(infer_preferences)
 	clarify(clarify)
 	plan_search(plan_search)
 	researcher(researcher)
@@ -38,28 +40,30 @@ graph TD;
 	approve_share -. &nbsp;True&nbsp; .-> publish_deal;
 	clarify --> understand;
 	compare_offers --> recommend;
+	confirm_purchase --> infer_preferences;
 	form_memory -. &nbsp;True&nbsp; .-> approve_memory;
 	form_memory -. &nbsp;False&nbsp; .-> finish_memory;
 	intake -. &nbsp;remember&nbsp; .-> form_memory;
 	intake -. &nbsp;share&nbsp; .-> prepare_share;
 	intake -. &nbsp;shop&nbsp; .-> understand;
+	learn_preferences -.-> clarify;
+	learn_preferences -.-> insufficient;
+	learn_preferences -.-> plan_search;
+	learn_preferences -.-> unsupported;
 	plan_search --> researcher;
 	prepare_share -. &nbsp;True&nbsp; .-> approve_share;
 	prepare_share -. &nbsp;False&nbsp; .-> finish_share;
 	recommend --> approve_purchase;
 	researcher --> reviewer;
-	retrieve_memory -.-> clarify;
-	retrieve_memory -.-> insufficient;
-	retrieve_memory -.-> plan_search;
-	retrieve_memory -.-> unsupported;
+	retrieve_memory --> learn_preferences;
 	reviewer -.-> compare_offers;
 	reviewer -.-> no_matches;
 	reviewer -.-> researcher;
 	understand --> retrieve_memory;
 	cancel_purchase --> __end__;
-	confirm_purchase --> __end__;
 	finish_memory --> __end__;
 	finish_share --> __end__;
+	infer_preferences --> __end__;
 	insufficient --> __end__;
 	no_matches --> __end__;
 	publish_deal --> __end__;
