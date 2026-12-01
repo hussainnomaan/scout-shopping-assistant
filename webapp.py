@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import getpass
+import hmac
 import os
 from pathlib import Path
 import threading
@@ -64,6 +66,30 @@ class SignupRequest(Body):
     username: str = Field(min_length=3, max_length=64)
     password: SecretStr = Field(min_length=8, max_length=256)
     display_name: str | None = Field(default=None, max_length=60)
+    invite_code: SecretStr | None = Field(default=None, max_length=200)
+
+
+class Deployment:
+    """Settings for a public deployment, read from the environment (all off for the local app).
+
+    SCOUT_INVITE_CODE    sign-up requires this code
+    SCOUT_LOCK_SETTINGS  "1": the browser cannot change the server-wide API keys
+    SCOUT_SYNC_RUNS      "1": run each step inside its request (serverless has no reliable background threads)
+    SCOUT_DAILY_RUNS     live (Gemini or web) searches each account may start per 24 hours
+    SCOUT_ALLOWED_HOSTS  extra comma-separated host names; on Vercel *.vercel.app is allowed automatically
+    """
+
+    def __init__(self, env=None):
+        env = os.environ if env is None else env
+        vercel = bool(env.get("VERCEL"))
+        flag = lambda name: env.get(name, "1" if vercel else "0") == "1"
+        self.invite_code = env.get("SCOUT_INVITE_CODE") or None
+        self.lock_settings = flag("SCOUT_LOCK_SETTINGS")
+        self.sync_runs = flag("SCOUT_SYNC_RUNS")
+        self.daily_runs = int(env.get("SCOUT_DAILY_RUNS") or (25 if vercel else 0))
+        self.https = vercel
+        self.hosts = ["127.0.0.1", "localhost", "testserver"] + (["*.vercel.app"] if vercel else []) + \
+            [h.strip() for h in env.get("SCOUT_ALLOWED_HOSTS", "").split(",") if h.strip()]
 
 
 class LoginRequest(Body):
@@ -81,12 +107,13 @@ class ConnectionRequest(Body):
     model: str = Field(default=MODEL, pattern=r"^[a-zA-Z0-9._-]{1,100}$")
 
 
-def create_app(service=None):
+def create_app(service=None, deployment=None):
     service = service or ShoppingService()
+    deployment = deployment or Deployment()
     accounts = service.accounts
     app = FastAPI(title="Scout · Project 2", docs_url=None, redoc_url=None)
     app.state.service = service
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=deployment.hosts)
     executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="scout")
     jobs, jobs_lock = {}, threading.Lock()
 
@@ -127,15 +154,24 @@ def create_app(service=None):
         return user
 
     def start_session(request: Request, response: Response, user):
+        https = deployment.https or request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
         response.set_cookie(COOKIE, accounts.create_session(user["id"]), max_age=int(SESSION_TTL.total_seconds()),
-                            httponly=True, samesite="strict", secure=request.url.scheme == "https", path="/")
+                            httponly=True, samesite="strict", secure=https, path="/")
         return user
 
     def client_key(request: Request):
         return request.client.host if request.client else "local"
 
+    @app.get("/api/auth/config")
+    def auth_config():
+        return {"invite_required": bool(deployment.invite_code)}
+
     @app.post("/api/auth/signup")
     def signup(data: SignupRequest, request: Request, response: Response):
+        if deployment.invite_code:
+            given = data.invite_code.get_secret_value() if data.invite_code else ""
+            if not hmac.compare_digest(given.encode(), deployment.invite_code.encode()):
+                raise HTTPException(403, "That invite code is not valid.")
         try:
             user = accounts.signup(data.username, data.password.get_secret_value(), data.display_name)
         except AuthError as exc:
@@ -164,6 +200,14 @@ def create_app(service=None):
 
     # --- background runs, owned by the account that started them
     def submit(user_id, thread_id, task):
+        if deployment.sync_runs:  # serverless: finish inside this request and return the result directly
+            try:
+                return {"job_id": None, "thread_id": thread_id, "state": "complete", "result": task()}
+            except (AssistantError, ValueError) as exc:
+                return {"job_id": None, "thread_id": thread_id, "state": "error", "error": str(exc)}
+            except Exception:
+                return {"job_id": None, "thread_id": thread_id, "state": "error",
+                        "error": "The workflow could not finish. No unapproved action was taken."}
         with jobs_lock:
             if len(jobs) >= 250:
                 raise HTTPException(429, "This demo has reached its run limit. Restart the server to reset job tracking.")
@@ -190,17 +234,24 @@ def create_app(service=None):
         return {"connected": bool(service.key), "model": service.model, "catalog_offers": len(rows),
                 "products": len({r["product_id"] for r in rows}), "retailers": len({r["retailer"] for r in rows}),
                 "data_sources": SOURCE_LABELS, "search": service.search_status(), "faults": sorted(tools.FAULTS),
-                "persistent": persistent, "memory_backend": "SqliteStore" if persistent else "InMemoryStore",
-                "checkpoint_backend": "SqliteSaver" if persistent else "InMemorySaver", "agents": AGENTS}
+                "persistent": persistent, "agents": AGENTS, "settings_locked": deployment.lock_settings,
+                "memory_backend": "PostgresStore" if service.db_path == "postgres" else "SqliteStore" if persistent else "InMemoryStore",
+                "checkpoint_backend": "PostgresSaver" if service.db_path == "postgres" else "SqliteSaver" if persistent else "InMemorySaver"}
 
     # Gemini and search keys are server-wide (environment or Settings), never per user, never sent back.
+    def unlocked():
+        if deployment.lock_settings:
+            raise HTTPException(403, "API keys are set by the server administrator on this deployment.")
+
     @app.post("/api/settings")
     def settings(data: ConnectionRequest, user=Depends(current_user)):
+        unlocked()
         service.connect(data.api_key.get_secret_value(), data.model)
         return {"connected": True, "model": service.model}
 
     @app.post("/api/search-settings")
     def search_settings(data: SearchKeys, user=Depends(current_user)):
+        unlocked()
         service.set_search_keys(data.tavily_key.get_secret_value() if data.tavily_key else None,
                                 data.parallel_key.get_secret_value() if data.parallel_key else None)
         return {"search": service.search_status()}
@@ -264,6 +315,12 @@ def create_app(service=None):
         service.brain(data.engine)
         if data.mode == "shop":
             service.check_source(data.data_source, data.faults)
+            live = data.engine == "gemini" or data.data_source == "web"
+            if live and deployment.daily_runs:
+                since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+                if service.threads.count_since(user["id"], since) >= deployment.daily_runs:
+                    raise HTTPException(429, f"This account has used its {deployment.daily_runs} live searches for today. "
+                                             "The sample engine with the web demo still works.")
         thread_id = uuid4().hex
         return submit(user["id"], thread_id, lambda: service.start(user["id"], **data.model_dump(), thread_id=thread_id))
 

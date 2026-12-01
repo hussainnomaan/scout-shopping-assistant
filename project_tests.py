@@ -1055,6 +1055,55 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(records(self.s.store, "shopper-001")[0]["value"], "new")
 
 
+class DeploymentTests(unittest.TestCase):
+    """Settings for the public (Vercel) deployment: all read from the environment."""
+
+    def app(self, **env):
+        from webapp import Deployment
+        self.s = ShoppingService(search_keys={})
+        return create_app(self.s, Deployment(env))
+
+    def test_vercel_defaults_lock_settings_run_in_request_and_allow_its_hosts(self):
+        from webapp import Deployment
+        d = Deployment({"VERCEL": "1"})
+        self.assertTrue(d.lock_settings and d.sync_runs and d.https)
+        self.assertEqual(d.daily_runs, 25)
+        self.assertIn("*.vercel.app", d.hosts)
+        local = Deployment({})
+        self.assertFalse(local.lock_settings or local.sync_runs or local.https or local.daily_runs)
+        self.assertNotIn("*.vercel.app", local.hosts)
+
+    def test_invite_code_locked_settings_secure_cookie_and_direct_results(self):
+        with TestClient(self.app(VERCEL="1", SCOUT_INVITE_CODE="purdue-58100")) as client:
+            self.assertTrue(client.get("/api/auth/config").json()["invite_required"])
+            body = {"username": "deployed", "password": "correct horse battery"}
+            self.assertEqual(client.post("/api/auth/signup", json=body).status_code, 403)
+            self.assertEqual(client.post("/api/auth/signup", json={**body, "invite_code": "wrong"}).status_code, 403)
+            ok = client.post("/api/auth/signup", json={**body, "invite_code": "purdue-58100"})
+            self.assertEqual(ok.status_code, 200)
+            self.assertIn("secure", ok.headers["set-cookie"].lower())
+            client.cookies.set("scout_session", ok.cookies["scout_session"])  # the test client is plain http
+            self.assertEqual(client.post("/api/search-settings", json={"tavily_key": "tvly-x"}).status_code, 403)
+            self.assertEqual(client.post("/api/settings", json={"api_key": "some-key"}).status_code, 403)
+            self.assertTrue(client.get("/api/meta").json()["settings_locked"])
+            job = client.post("/api/runs", json={"request": "Find over-ear headphones under $400, Aura preferred.", "engine": "sample"}).json()
+            self.assertEqual((job["state"], job["result"]["status"]), ("complete", "WAITING_APPROVAL"))  # no polling needed
+            done = client.post(f"/api/runs/{job['thread_id']}/resume", json={"value": False}).json()
+            self.assertEqual(done["result"]["status"], "CANCELLED")
+
+    def test_daily_live_search_limit_per_account(self):
+        with TestClient(self.app(SCOUT_DAILY_RUNS="2", SCOUT_SYNC_RUNS="1")) as client:
+            user = signup(client, "limited")
+            self.s.set_search_keys(tavily="tvly-offline-test")  # never called: the limit stops the request first
+            for i in range(2):  # two live searches already started today
+                self.s.threads.add(f"earlier-{i}", user["id"], "shop", "headphones", "web")
+            blocked = client.post("/api/runs", json={"request": "headphones under $100", "engine": "sample", "data_source": "web"})
+            self.assertEqual(blocked.status_code, 429)
+            self.assertIn("2 live searches", blocked.json()["detail"])
+            # Offline sample runs stay available.
+            self.assertEqual(client.post("/api/runs", json={"request": "headphones under $100", "engine": "sample", "data_source": "web_demo"}).status_code, 200)
+
+
 class AutomaticMemoryTests(unittest.TestCase):
     """Preferences stated while shopping are remembered under a written policy, with provenance and undo."""
 

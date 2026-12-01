@@ -46,6 +46,7 @@ from langgraph.types import Command, interrupt
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from accounts import AccountStore
+from db import PostgresConn, columns as db_columns
 import scout_tools as tools
 
 ROOT = Path(__file__).resolve().parent
@@ -1866,7 +1867,7 @@ class ThreadRegistry:
         if conn is not None:
             conn.execute("CREATE TABLE IF NOT EXISTS scout_threads (thread_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, "
                          "mode TEXT NOT NULL, request TEXT NOT NULL, data_source TEXT, created_at TEXT NOT NULL, error TEXT)")
-            if "error" not in {row[1] for row in conn.execute("PRAGMA table_info(scout_threads)")}:
+            if "error" not in db_columns(conn, "scout_threads"):
                 conn.execute("ALTER TABLE scout_threads ADD COLUMN error TEXT")  # databases from before this column
             conn.commit()
 
@@ -1904,6 +1905,14 @@ class ThreadRegistry:
             row = self.conn.execute("SELECT user_id FROM scout_threads WHERE thread_id=?", (thread_id,)).fetchone()
             return row[0] if row else None
 
+    def count_since(self, user_id, since, mode="shop"):
+        """Runs of one kind an account started since an ISO time (for the deployed daily limit)."""
+        with self.lock:
+            if self.conn is None:
+                return sum(1 for r in self.rows.values() if r[1] == user_id and r[2] == mode and r[5] >= since)
+            return self.conn.execute("SELECT count(*) FROM scout_threads WHERE user_id=? AND mode=? AND created_at>=?",
+                                     (user_id, mode, since)).fetchone()[0]
+
     def list(self, user_id, limit=30):
         keys = ["thread_id", "user_id", "mode", "request", "data_source", "created_at", "error"]
         with self.lock:
@@ -1939,14 +1948,36 @@ def open_persistence(db_path):
     return saver, store, ThreadRegistry(connect()), AccountStore(connect())
 
 
+def open_postgres(url):
+    """Deployed persistence: LangGraph PostgresSaver + PostgresStore and Scout's tables on one Postgres database.
+    Pools check each connection before use, so connections a serverless database closed while idle are replaced."""
+    from langgraph.checkpoint.postgres import PostgresSaver
+    from langgraph.store.postgres import PostgresStore
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    def pool(**kwargs):
+        return ConnectionPool(url, min_size=0, max_size=3, open=True, check=ConnectionPool.check_connection,
+                              kwargs={"autocommit": True, "prepare_threshold": None, **kwargs})
+
+    langgraph_pool = pool(row_factory=dict_row)
+    saver, store = PostgresSaver(langgraph_pool), PostgresStore(langgraph_pool)
+    saver.setup()
+    store.setup()
+    sql = PostgresConn(pool())
+    return saver, store, ThreadRegistry(sql), AccountStore(sql)
+
+
 # %% Application service shared by CLI, notebook, tests, and web frontend
 class ShoppingService:
-    def __init__(self, key=None, model=MODEL, catalog_path=ROOT / "headphones.csv", db_path=None, search_keys=None):
+    def __init__(self, key=None, model=MODEL, catalog_path=ROOT / "headphones.csv", db_path=None, search_keys=None, database_url=None):
         self.key, self.model, self.catalog_path = key or os.getenv("GOOGLE_API_KEY", ""), model, catalog_path
         keys = search_keys if search_keys is not None else {"tavily": os.getenv("TAVILY_API_KEY", ""), "parallel": os.getenv("PARALLEL_API_KEY", "")}
         self.search_keys = {k: v for k, v in keys.items() if v}
-        self.db_path = db_path
-        if db_path:
+        self.db_path = db_path or ("postgres" if database_url else None)
+        if database_url:
+            checkpointer, self.store, self.threads, self.accounts = open_postgres(database_url)
+        elif db_path:
             checkpointer, self.store, self.threads, self.accounts = open_persistence(db_path)
         else:
             checkpointer, self.store, self.threads, self.accounts = InMemorySaver(), InMemoryStore(), ThreadRegistry(), AccountStore()

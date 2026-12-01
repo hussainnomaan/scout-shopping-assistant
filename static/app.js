@@ -337,8 +337,9 @@ async function runJob(job,mode) {
   finally { await Promise.all([refreshMemories(),refreshThreads(),refreshDeals()]).catch(()=>{}); }
 }
 async function pollJob(job,mode) {
+  let first=job.state?job:null;  // a deployed (serverless) server returns the finished step directly
   while(true) {
-    const data=await api(`/api/jobs/${job.job_id}`);
+    const data=first||await api(`/api/jobs/${job.job_id}`);first=null;
     if(data.result) {
       const slot=mode==='remember'?'memoryRun':mode==='share'?'shareRun':'run';const prior=state[slot];
       if(data.result.pending && !prior?.pending)state.selectedNode=data.result.next?.[0]||'intake';

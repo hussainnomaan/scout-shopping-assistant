@@ -13,6 +13,7 @@
     $('#auth-submit').firstChild.textContent = 'Create account ';
     $('#auth-switch').innerHTML = 'Already have an account? <a href="/login">Log in</a>';
   }
+  if (signup) fetch('/api/auth/config').then(r => r.json()).then(c => { $('#invite-field').hidden = !c.invite_required; }).catch(() => {});
   const show = message => { const el = $('#auth-error'); el.textContent = message; el.hidden = !message; };
   $('#auth-form').addEventListener('submit', async event => {
     event.preventDefault();
@@ -22,6 +23,7 @@
     if (!password) return show('Enter your password.');
     const body = {username, password};
     if (signup && $('#display-name').value.trim()) body.display_name = $('#display-name').value.trim();
+    if (signup && !$('#invite-field').hidden) body.invite_code = $('#invite-code').value.trim();
     $('#auth-submit').disabled = true; show('');
     try {
       const response = await fetch(signup ? '/api/auth/signup' : '/api/auth/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});

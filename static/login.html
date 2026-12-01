@@ -40,6 +40,10 @@
         <label class="field-label" for="display-name">Your name <span class="muted-small">(optional, shown in the header)</span></label>
         <input class="auth-input" id="display-name" name="display_name" autocomplete="name" maxlength="60">
       </div>
+      <div id="invite-field" hidden>
+        <label class="field-label" for="invite-code">Invite code</label>
+        <input class="auth-input" id="invite-code" name="invite_code" autocomplete="off" maxlength="200">
+      </div>
       <label class="field-label" for="password">Password</label>
       <input class="auth-input" id="password" name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="256">
       <p class="auth-error" id="auth-error" role="alert" hidden></p>

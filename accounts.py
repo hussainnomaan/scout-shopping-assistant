@@ -20,6 +20,8 @@ import sqlite3
 import threading
 import time
 
+from db import as_bytes, blob, integrity_errors
+
 SESSION_TTL = timedelta(days=7)
 USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{2,63}")
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32}
@@ -65,8 +67,10 @@ class AccountStore:
         self._dummy = (b"\0" * 16, hash_password("not-a-password", b"\0" * 16))
         with self.lock:
             self.conn.execute("CREATE TABLE IF NOT EXISTS scout_users (id TEXT PRIMARY KEY, "
-                              "username TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL, "
-                              "password_salt BLOB NOT NULL, password_hash BLOB NOT NULL, created_at TEXT NOT NULL)")
+                              "username TEXT NOT NULL, display_name TEXT NOT NULL, "
+                              f"password_salt {blob(self.conn)} NOT NULL, password_hash {blob(self.conn)} NOT NULL, created_at TEXT NOT NULL)")
+            # Usernames are unique case-insensitively, on SQLite and Postgres alike.
+            self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS scout_users_username_lower ON scout_users (lower(username))")
             self.conn.execute("CREATE TABLE IF NOT EXISTS scout_sessions (token_hash TEXT PRIMARY KEY, "
                               "user_id TEXT NOT NULL REFERENCES scout_users(id) ON DELETE CASCADE, "
                               "created_at TEXT NOT NULL, expires_at TEXT NOT NULL)")
@@ -89,7 +93,7 @@ class AccountStore:
                 self.conn.execute("INSERT INTO scout_users VALUES (?,?,?,?,?,?)",
                                   (user["id"], username, display_name, salt, hash_password(password, salt), user["created_at"]))
                 self.conn.commit()
-            except sqlite3.IntegrityError:
+            except integrity_errors(self.conn):
                 raise AuthError("That username is already taken.") from None
         return self.public(user)
 
@@ -99,8 +103,8 @@ class AccountStore:
         self._check_rate(keys)
         with self.lock:
             row = self.conn.execute("SELECT id, username, display_name, password_salt, password_hash, created_at "
-                                    "FROM scout_users WHERE username=?", (username,)).fetchone()
-        salt, expected = (row[3], row[4]) if row else self._dummy
+                                    "FROM scout_users WHERE lower(username)=lower(?)", (username,)).fetchone()
+        salt, expected = (as_bytes(row[3]), as_bytes(row[4])) if row else self._dummy
         ok = hmac.compare_digest(hash_password(password or "", salt), expected) and row is not None
         if not ok:
             self._fail(keys)
