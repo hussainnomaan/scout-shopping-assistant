@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from shopping_assistant import ShoppingService  # noqa: E402
 from webapp import create_app  # noqa: E402

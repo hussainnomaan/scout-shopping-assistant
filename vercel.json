@@ -1,10 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }],
   "functions": {
-    "api/index.py": {
-      "maxDuration": 300,
-      "includeFiles": "{static/**,headphones.csv,web_demo_pages.json,accounts.py,db.py,scout_tools.py,shopping_assistant.py,webapp.py}"
-    }
+    "app.py": { "maxDuration": 300 }
   }
 }
