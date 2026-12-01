@@ -49,7 +49,7 @@ Data from the earlier simulated shoppers (`shopper-001`…) is kept but is not a
 
 ## Memory policy
 
-After each search the Planner extracts preferences (Gemini with a strict schema, then Python validation; labeled rules offline). New, low-risk, explicitly stated preferences ("Sony preferred", "I like over-ear") are saved automatically with `source="stated"` and the thread as provenance. A brand or fit bought at least twice in approved purchases is saved with `source="inferred"` and lower importance, and a stated preference always beats an inferred one. A change to a saved stated preference, or anything health-related, sensitive, or about other people, is never saved automatically: the shopper reviews it through the existing memory approval interrupt. One-off context ("this time", "today", a gift) is not saved. Results show **Remembered: prefers Sony · Undo**. The Memory tab lists source, save time, and originating search, with edit, delete, and forget everything. Superseded records keep `status="superseded"`. A remembered brand boosts ranking; it never filters.
+Scout learns from every search with no manual step. What a shopper searches for (brand, fit, features, condition, battery, priority, budget) is saved automatically as `source="inferred"`, and a newer search updates it. Preferences they state ("Sony preferred", "I like over-ear") are extracted by the Planner (Gemini with a strict schema, then Python validation; labeled rules offline) and saved as `source="stated"`. A newer stated preference replaces an older one automatically, and a stated preference always beats an inferred one. A brand or fit bought at least twice in approved purchases is also inferred. Each save carries the thread ID as provenance and appears on the result as **Remembered: prefers Sony · Undo**. The only exceptions: searches mentioning health, sensitive details, or other people go through the existing memory approval interrupt, and one-off context ("this time", "today", a gift) is not saved. The Memory tab lists source, save time, and originating search, with edit, delete, and forget everything. Superseded records keep `status="superseded"`. A remembered brand boosts ranking; it never filters.
 
 ## Accounts
 
@@ -69,7 +69,7 @@ Every API route takes the account from an `HttpOnly`, `SameSite=Strict` session 
 
 ## Test evidence
 
-`python project_tests.py` → 81 passing checks, including accounts, cross-account isolation on every endpoint, and the memory policy (`evidence/project2_test_output.txt`). `python run_demo.py --project2` → 13 passing captured scenarios (`evidence/project2-sample-web_demo/`). Browser screenshots: `evidence/project2-browser/`.
+`python project_tests.py` → 82 passing checks, including accounts, cross-account isolation on every endpoint, and the memory policy (`evidence/project2_test_output.txt`). `python run_demo.py --project2` → 13 passing captured scenarios (`evidence/project2-sample-web_demo/`). Browser screenshots: `evidence/project2-browser/`.
 
 Live Gemini + Tavily: `tools/check_live.py` passes every step, and a two-account walkthrough (A states "Sony preferred", Sony is saved automatically, A's next search applies it, B sees none of it) ran live through the webapp on 30 Nov 2026. To do before submission: commit one `run_demo.py --project2 --source web --server … --engine gemini` capture as `evidence/project2-gemini-web/`, and refresh the browser screenshots (they predate accounts).
 

@@ -44,7 +44,7 @@ The composer's **Search** menu selects the data source for each thread:
 Use the sample engine and the web demo for a reproducible run, or Gemini with live web for the real thing.
 
 1. **Collaboration.** Ask: `Find over-ear headphones under $150 with noise cancellation. Ship to 60056.` The thinking trail tags each step Planner / Researcher / Reviewer. Cards show the source page, the quoted price text, the price-history insight, and an estimated IL tax. Open **How the agents worked together** for the full agent log.
-2. **Automatic memory.** Create account A and ask `over-ear headphones under $400, Sony preferred`. The result shows **Remembered: prefers Sony · Undo**. Ask `Find headphones under $300.`: the constraint row shows **Prefers Sony**, the Planner's queries lead with Sony, and Sony offers rank first. The Researcher's input never contains the preference (tested). The Memory tab lists it as *stated*, saved automatically, from that search, with Edit, Delete, and Undo.
+2. **Automatic memory.** Create account A and ask `over-ear headphones under $400, Sony preferred` (or simply `looking for sony overear headphones under 400`). The result shows **Remembered: prefers Sony · Undo**, plus the fit and budget it learned. Ask `Find headphones under $300.`: the constraint row shows **Prefers Sony**, the Planner's queries lead with Sony, and Sony offers rank first. The Researcher's input never contains the preference (tested). The Memory tab lists it as *stated*, saved automatically, from that search, with Edit, Delete, and Undo.
 3. **Shared memory with consent.** Confirm the simulated purchase, then **Share this deal with other shoppers**. The Reviewer re-checks the offer, you approve the exact record (product, retailer, price, source; nothing about you), and it appears in **Deals**.
 4. **Another account benefits, privately.** Log out, create account B, and ask the same question. B's Planner gets the deal as a *lead*, the Researcher finds it again in fresh results ("Shared deal · re-checked"), and none of A's preferences, threads, or approvals are visible to B.
 5. **Failure lab** (web demo): choose a failure before searching.
@@ -103,20 +103,24 @@ After changing graph nodes or edges: `python tools/build_architecture.py --rende
 
 ## Memory policy
 
-After every shopping search the Planner (`learn_preferences`) extracts reusable preferences from the request: brands, fit, noise cancelling, condition, minimum battery hours, ranking priority, and a typical budget range. Gemini returns a strict schema (`PreferenceExtraction`) and Python re-validates every item: canonical value, evidence copied from the request, a brand actually named, one item per key. Offline, labeled rules do the same. A stated preference is one with a preference cue ("Sony preferred", "I like over-ear", "I always buy new", "I usually spend $100–250"). A plain requirement ("find over-ear headphones") describes only this search and is not saved; the result offers **Remember this preference** for it instead.
+Scout learns from **every** search, with no manual step. After each search the Planner (`learn_preferences`) records:
+
+* **What you searched for**: brand, fit, noise cancelling, condition, minimum battery, ranking priority, and budget (taken from the validated request constraints). These are saved as `source="inferred"` (importance 0.5), and a newer search updates them.
+* **What you say you prefer** ("Sony preferred", "I like over-ear", "I always buy new", "I usually spend $100–250"): Gemini returns a strict schema (`PreferenceExtraction`), and Python re-validates every item (canonical value, evidence copied from the request, a brand actually named, one item per key); labeled rules do the same offline. These are saved as `source="stated"` (importance 0.8).
 
 | Situation | What happens |
 | --- | --- |
-| New, explicitly stated, low-risk preference | Saved automatically: `source="stated"`, importance 0.8, the thread ID and request as provenance. The result shows **Remembered: … · Undo**. |
-| Same as a saved preference | Kept; nothing new is written |
-| Differs from a saved *stated* preference | Not saved. The result offers **Review**, which opens the normal memory approval interrupt showing the value it replaces. |
-| Replaces an *inferred* preference | Saved automatically (stated always beats inferred) |
-| Mentions health, sensitive details (passwords, cards, addresses…), or other people | Never auto-saved; **Review** asks through the approval interrupt |
+| New preference, stated or searched | Saved automatically, with the thread ID and request as provenance. The result shows **Remembered: … · Undo**. |
+| Same as what is already saved | Kept; nothing new is written |
+| Newer stated preference differs from an older stated one | Replaces it automatically; **Undo** brings the old one back |
+| Searched value differs from an *inferred* one | Replaces it automatically |
+| Searched value differs from a *stated* one | The stated preference stays (stated always beats inferred); this search still uses what you asked for |
+| Approved purchases: a brand or fit bought at least twice | `infer_preferences` saves it as inferred; it never replaces a stated preference |
+| Mentions health, sensitive details (passwords, cards, addresses…), or other people | The only case that asks: nothing is saved until you press **Review** and approve it through the memory approval interrupt |
 | One-off context ("this time", "today", "this search", a gift) | Not saved |
-| Approved purchases: a brand or fit bought at least twice | `infer_preferences` saves it with `source="inferred"`, importance 0.5; it never replaces a stated preference |
 | **Use my preferences** turned off | Nothing is read or learned for that search |
 
-Remembered preferences apply to later searches only when the request leaves them open. Fit, condition, noise cancelling, battery, and priority become filters; a brand becomes a ranking boost; a budget range supplies a missing budget (its upper bound). Nothing is deleted silently: replaced records stay with `status="superseded"`, an undone save becomes `"undone"`, and **Undo** reactivates whatever it replaced. A deleted record stays as `"deleted"` in history. **Forget everything** permanently erases the account's preferences, their history, and its purchase record. The Memory tab's **Propose a memory** form still runs the original propose → approve flow.
+In later searches, remembered values fill in only what the request leaves open. Fit, condition, noise cancelling, battery, and priority become filters; a brand becomes a ranking boost; a budget fills a missing budget. Nothing is deleted silently: replaced records keep `status="superseded"`, an undone save becomes `"undone"` (and **Undo** reactivates what it replaced), and a deleted record stays as `"deleted"` in history. **Forget everything** permanently erases the account's preferences, their history, and its purchase record. The Memory tab's **Propose a memory** form is optional.
 
 ## Accounts and security
 
@@ -130,7 +134,7 @@ Remembered preferences apply to later searches only when the request leaves them
 ## Tests and evidence
 
 ```sh
-python project_tests.py            # 81 checks: Project 1 regression, Project 2 agents/web/shared memory, accounts, automatic memory
+python project_tests.py            # 82 checks: Project 1 regression, Project 2 agents/web/shared memory, accounts, automatic memory
 python run_demo.py --project2      # 13 captured Project 2 scenarios -> evidence/project2-sample-web_demo/ (with --server it signs up demo accounts)
 python run_demo.py                 # Project 1 scenarios (still pass)
 python tools/build_notebook_p2.py  # rebuilds the executed Project 2 notebook
@@ -138,7 +142,7 @@ python tools/build_notebook_p2.py  # rebuilds the executed Project 2 notebook
 python run_demo.py --project2 --source web --server http://127.0.0.1:8000 --engine gemini
 ```
 
-Project 2 tests cover agent order and labels, the Researcher never receiving private data, the shared-store permission wrapper, source/quote/price verification, item-price ranking, brand and model filters, uncertain unknown features, provider failover, all-provider fallback, prompt-injection quarantine (before extraction and at review), the bounded stale-price feedback loop, misread prices, invented `result_index` values, Tavily/Parallel adapter mapping and error classification (using recorded-shape fakes), the share consent flow and its privacy, cross-user leads, shared price-history insight, tax estimate, SQLite persistence across restart (including a pending approval), concurrent SQLite access from web threads, and the HTTP endpoints (keys never echoed). Account and memory tests cover sign-up, log-in, log-out, wrong passwords, session expiry, the login rate limit, salted hashes, account A being unable to reach account B's threads, jobs, approvals, or memories through any endpoint, rejected `user_id` fields, old demo data staying unattached, automatic saving of a stated preference with provenance, inference after approved purchases (and stated beating inferred), conflicts going to the approval interrupt, health, sensitive, and third-party text needing approval, one-off context not saved, Undo restoring the replaced record, edit/delete/forget over HTTP, the next search applying a preference, memory and sessions surviving a restart, unusable model memory proposals no longer crashing a thread, failed runs listed as errors, and Gemini output re-validation and per-minute rate-limit retry.
+Project 2 tests cover agent order and labels, the Researcher never receiving private data, the shared-store permission wrapper, source/quote/price verification, item-price ranking, brand and model filters, uncertain unknown features, provider failover, all-provider fallback, prompt-injection quarantine (before extraction and at review), the bounded stale-price feedback loop, misread prices, invented `result_index` values, Tavily/Parallel adapter mapping and error classification (using recorded-shape fakes), the share consent flow and its privacy, cross-user leads, shared price-history insight, tax estimate, SQLite persistence across restart (including a pending approval), concurrent SQLite access from web threads, and the HTTP endpoints (keys never echoed). Account and memory tests cover sign-up, log-in, log-out, wrong passwords, session expiry, the login rate limit, salted hashes, account A being unable to reach account B's threads, jobs, approvals, or memories through any endpoint, rejected `user_id` fields, old demo data staying unattached, automatic saving of a stated preference with provenance, inference after approved purchases (and stated beating inferred), every search learning by itself (no preference wording needed), newer preferences replacing older ones automatically, health, sensitive, and third-party text going through the approval interrupt, one-off context not saved, Undo restoring the replaced record, edit/delete/forget over HTTP, the next search applying a preference, memory and sessions surviving a restart, unusable model memory proposals no longer crashing a thread, failed runs listed as errors, and Gemini output re-validation and per-minute rate-limit retry.
 
 Evidence: `evidence/project2-sample-web_demo/` (scenario states and output), `evidence/project2-browser/` (screenshots from a headless-Chrome run), `evidence/project2_test_output.txt`.
 
@@ -147,7 +151,7 @@ Evidence: `evidence/project2-sample-web_demo/` (scenario states and output), `ev
 ## Limitations
 
 * Local single-process prototype bound to loopback. Accounts are real (hashed passwords, server-side sessions), but there is no email verification, password reset, or account deletion, and the login rate limit is in memory (it resets on restart). Any signed-in account can change the server-wide API keys in Settings.
-* Automatic memory relies on a preference cue in the text. The deterministic guards for health, sensitive, third-party, and one-off wording are keyword lists: they err towards asking, but they are not complete. Only the supported keys can be remembered.
+* Automatic memory treats every search as evidence, so a one-time search can update an inferred preference (each update is shown with Undo). The deterministic guards for health, sensitive, third-party, and one-off wording are keyword lists: they err towards asking, but they are not complete. Only the supported keys can be remembered.
 * Live-web extraction depends on what the page text contains. Pages that omit fit, noise cancelling, or stock make those offers *uncertain* when the request needs them. Some retailers block crawlers.
 * Prices are verified against the fetched page, not against a retailer API. Prices can change between search and purchase. Purchases are simulated.
 * Tax is a state-base-rate estimate from a small table (local taxes excluded).

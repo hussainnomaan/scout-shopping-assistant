@@ -421,6 +421,31 @@ def clean_preferences(raw, request):
     return list(out.values())
 
 
+def search_preferences(c):
+    """What a search asked for, as canonical preference items (the request constraints are already validated)."""
+    found = []
+    if c.get("brands"):
+        found.append(("brands", ", ".join(c["brands"][:3])))
+    for key in ["form_factor", "priority"]:
+        if c.get(key):
+            found.append((key, c[key]))
+    if c.get("condition") in {"new", "refurbished", "any"}:
+        found.append(("condition", c["condition"]))
+    if c.get("noise_cancelling") is not None:
+        found.append(("noise_cancelling", str(c["noise_cancelling"]).lower()))
+    if c.get("min_battery_hours"):
+        found.append(("min_battery_hours", str(c["min_battery_hours"])))
+    if c.get("budget"):
+        found.append(("budget_range", f"0-{int(c['budget'])}"))
+    out = []
+    for key, value in found:
+        try:
+            out.append({"key": key, "value": canonical_memory_value(key, value), "evidence": "this search"})
+        except ValueError:
+            continue
+    return out
+
+
 UNSUPPORTED_MEMORY = ("Scout can only remember fit (over-ear, on-ear, in-ear), condition, brands, noise cancelling, "
                       "minimum battery hours, ranking priority, or a typical budget range. Nothing was saved.")
 
@@ -679,7 +704,7 @@ class SampleBrain:
         if amounts:
             c["budget"] = float(amounts[-1])
         for fit in ["over-ear", "on-ear", "in-ear"]:
-            if fit in t:
+            if re.search(r"\b" + fit.replace("-", r"[- ]?") + r"\b", t):  # over-ear, over ear, overear
                 c["form_factor"] = fit
         if "earbuds" in t:
             c["form_factor"] = "in-ear"
@@ -704,8 +729,9 @@ class SampleBrain:
         products = {row["product_id"]: row for row in read_catalog(self.catalog_path)}
         # Brands come from the same CSV. Catalog brands are also common words (Form, Echo, Pulse),
         # so only a capitalized mention in the original request counts.
+        # Real brands also match in lowercase ("sony"); catalog brands are common words, so they must be capitalized.
         brands = [b for b in sorted({row["brand"] for row in products.values()} | set(KNOWN_BRANDS))
-                  if re.search(r"(?<!\w)" + re.escape(b) + r"(?!\w)", request)]
+                  if re.search(r"(?<!\w)" + re.escape(b) + r"(?!\w)", request, re.I if b in KNOWN_BRANDS else 0)]
         c["brands"] = brands or None
         for row in sorted(products.values(), key=lambda row: len(row["product_name"]), reverse=True):
             aliases = [row["product_name"], row["product_id"]]
@@ -1478,42 +1504,51 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
                 **event("retrieve_memory", f"Retrieved {len(chosen)} private records; applied {len(applied)}; found {len(leads)} shared deal lead(s)", "memory_read")}
 
     def learn_preferences(s, config):
-        """Planner: save new, explicitly stated, low-risk preferences automatically (source="stated").
-        Conflicts and sensitive, health, or third-party context wait for approval; one-off context is not saved."""
+        """Planner: learn from every search, with no manual step.
+        * Preferences the user states ("Sony preferred", "I like over-ear") are saved as source="stated".
+        * What the user searched for (brand, fit, noise cancelling, condition, battery, priority, budget) is saved
+          as source="inferred" with lower importance; a newer search updates it. Stated always beats inferred.
+        * A newer stated preference replaces an older one automatically; Undo restores the old one.
+        * Health, sensitive, or third-party context waits for approval; one-off context is not saved."""
         if s["constraints"]["category"] == "unsupported":
             return {"memory_updates": []}
         if not s.get("use_memory", True):
             return {"memory_updates": [], **event("learn_preferences", "Memory is off for this search; nothing learned", "memory_proposal")}
         thread_id = config["configurable"]["thread_id"]
         try:
-            items = brain_for(s["engine"]).extract_preferences(s["request"])
+            items = [i for i in brain_for(s["engine"]).extract_preferences(s["request"]) if i["kind"] == "stated"]
         except AssistantError:
-            return {"memory_updates": [], **event("learn_preferences", "Could not check this request for preferences; nothing saved", "memory_proposal")}
+            items = []  # still learn from the validated search constraints below
+        stated = {i["key"] for i in items}
+        items += [{**i, "kind": "inferred"} for i in search_preferences(s["constraints"]) if i["key"] not in stated]
         one_off, ask = memory_policy_flags(s["request"])
         active = {r["key"]: r for r in records(store, s["user_id"])}
         updates = []
-        for item in [i for i in items if i["kind"] == "stated"]:
-            key, value = item["key"], item["value"]
+        for item in items:
+            key, value, source = item["key"], item["value"], "stated" if item["kind"] == "stated" else "inferred"
             memory_id, current = f"auto-{thread_id}-{key}", active.get(key)
-            base = {"key": key, "value": value, "source": "stated", "evidence": item["evidence"]}
+            base = {"key": key, "value": value, "source": source, "evidence": item["evidence"]}
+            same = current is not None and current["value"].lower() == value.lower()
             if store.get(namespace(s["user_id"]), memory_id):  # saved on an earlier pass of this thread
                 updates.append({**base, "action": "saved", "memory_id": memory_id})
             elif one_off:
                 updates.append({**base, "action": "skipped", "reason": "One-off context (this time, today, a gift) is not remembered."})
             elif ask:
                 updates.append({**base, "action": "needs_approval", "reason": ask, "replaces": current["value"] if current else None})
-            elif current and current["source"] != "inferred" and current["value"].lower() == value.lower():
-                updates.append({**base, "action": "kept", "memory_id": current["memory_id"], "reason": "Already saved."})
-            elif current and current["source"] != "inferred":
-                updates.append({**base, "action": "needs_approval", "replaces": current["value"],
-                                "reason": f"This differs from your saved preference ({current['value']})."})
-            else:  # new, or replaces an inferred preference: stated always beats inferred
-                put_memory(store, s["user_id"], memory_id, key, value, source="stated", how="auto",
+            elif same and (source == "inferred" or current["source"] == "stated"):
+                updates.append({**base, "action": "kept", "memory_id": current["memory_id"], "reason": "Already remembered."})
+            elif source == "inferred" and current and current["source"] == "stated":
+                updates.append({**base, "action": "kept", "memory_id": current["memory_id"],
+                                "reason": f"Your stated preference ({current['value']}) stays; this search used {value}."})
+            else:
+                put_memory(store, s["user_id"], memory_id, key, value, source=source, how="auto",
                            thread_id=thread_id, request=s["request"])
-                updates.append({**base, "action": "saved", "memory_id": memory_id, "replaces": current["value"] if current else None})
+                active[key] = {"key": key, "value": value, "source": source, "memory_id": memory_id}
+                updates.append({**base, "action": "saved", "memory_id": memory_id,
+                                "replaces": current["value"] if current and not same else None})
         counts = {a: sum(u["action"] == a for u in updates) for a in ["saved", "needs_approval", "skipped"]}
-        detail = (f"Remembered {counts['saved']} stated preference(s); {counts['needs_approval']} need your approval; "
-                  f"{counts['skipped']} one-off not saved") if updates else "No stated preference to remember"
+        detail = (f"Remembered {counts['saved']} preference(s) automatically; {counts['needs_approval']} need your approval; "
+                  f"{counts['skipped']} one-off not saved") if updates else "Nothing to remember from this search"
         return {"memory_updates": updates, **event("learn_preferences", detail, "memory_write" if counts["saved"] else "memory_proposal")}
 
     def infer_preferences(s, config):

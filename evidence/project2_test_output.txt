@@ -5,11 +5,12 @@ test_signup_login_logout_and_wrong_password (__main__.AccountTests.test_signup_l
 test_user_a_cannot_reach_user_b_data_through_any_endpoint (__main__.AccountTests.test_user_a_cannot_reach_user_b_data_through_any_endpoint) ... ok
 test_a_failed_run_is_listed_as_an_error_not_as_started (__main__.AutomaticMemoryTests.test_a_failed_run_is_listed_as_an_error_not_as_started) ... ok
 test_accounts_memory_and_sessions_survive_restart (__main__.AutomaticMemoryTests.test_accounts_memory_and_sessions_survive_restart) ... ok
-test_conflicting_preference_asks_with_the_approval_interrupt (__main__.AutomaticMemoryTests.test_conflicting_preference_asks_with_the_approval_interrupt) ... ok
+test_every_search_learns_and_a_newer_preference_replaces_the_older_one_automatically (__main__.AutomaticMemoryTests.test_every_search_learns_and_a_newer_preference_replaces_the_older_one_automatically) ... ok
 test_gemini_per_minute_rate_limit_waits_once_then_continues (__main__.AutomaticMemoryTests.test_gemini_per_minute_rate_limit_waits_once_then_continues) ... Gemini PreferenceExtraction call failed (attempt 1, retrying): RuntimeError: 429 RESOURCE_EXHAUSTED Generate content requests per minute limit exceeded. retryDelay: 0s
 Gemini PreferenceExtraction call failed (attempt 1): RuntimeError: 429 RESOURCE_EXHAUSTED requests per day
 ok
 test_gemini_preference_output_is_revalidated_in_python (__main__.AutomaticMemoryTests.test_gemini_preference_output_is_revalidated_in_python) ... ok
+test_health_context_still_goes_through_the_approval_interrupt (__main__.AutomaticMemoryTests.test_health_context_still_goes_through_the_approval_interrupt) ... ok
 test_inferred_preference_after_approved_purchases_and_stated_beats_inferred (__main__.AutomaticMemoryTests.test_inferred_preference_after_approved_purchases_and_stated_beats_inferred) ... ok
 test_memory_off_neither_reads_nor_learns (__main__.AutomaticMemoryTests.test_memory_off_neither_reads_nor_learns) ... ok
 test_memory_tab_edit_delete_and_forget_everything_over_http (__main__.AutomaticMemoryTests.test_memory_tab_edit_delete_and_forget_everything_over_http) ... ok
@@ -84,6 +85,6 @@ test_web_demo_offers_are_sourced_quoted_and_verified (__main__.ProjectTwoTests.t
 test_web_offers_ignore_shipping_and_rank_on_item_price (__main__.ProjectTwoTests.test_web_offers_ignore_shipping_and_rank_on_item_price) ... ok
 
 ----------------------------------------------------------------------
-Ran 81 tests in 4.787s
+Ran 82 tests in 5.293s
 
 OK
