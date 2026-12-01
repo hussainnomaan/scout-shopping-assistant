@@ -155,7 +155,7 @@ Project 2 tests cover agent order and labels, the Researcher never receiving pri
 
 Evidence: `evidence/project2-sample-web_demo/` (scenario states and output), `evidence/project2-browser/` (screenshots from a headless-Chrome run), `evidence/project2_test_output.txt`.
 
-**Live checks:** `python tools/check_live.py` exercises Gemini and Tavily step by step (verified on 30 Nov 2026 with `gemini-3.1-flash-lite`). The two-account walkthrough above was also run live through the webapp. Still to commit: one `run_demo.py --project2 --source web --server … --engine gemini` capture as `evidence/project2-gemini-web/`. On Gemini's free tier (15 requests per minute) a live search makes about seven model calls, so leave a little time between searches; Scout waits out one per-minute limit automatically.
+**Live checks:** `python tools/check_live.py` exercises Gemini and Tavily step by step (verified on 30 Nov 2026 with `gemini-3.1-flash-lite`). The two-account walkthrough above was also run live through the webapp. Still to commit: one `run_demo.py --project2 --source web --server … --engine gemini` capture as `evidence/project2-gemini-web/`. On Gemini's free tier (15 requests per minute) a live search makes about seven model calls, so leave a little time between searches; Scout waits out one per-minute limit automatically. When Google reports the chosen model overloaded, unavailable, or too slow, Scout retries the same step on `gemini-3.5-flash-lite`, then `gemini-flash-lite-latest` (override with `GEMINI_FALLBACK_MODELS`).
 
 ## Limitations
 

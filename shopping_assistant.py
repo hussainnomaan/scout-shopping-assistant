@@ -65,6 +65,10 @@ class AssistantError(Exception):
     """A safe, user-facing error; provider payloads and credentials stay private."""
 
 
+class ModelBusy(Exception):
+    """Google reported the model overloaded or too slow; another model may still answer."""
+
+
 class NotFoundError(ValueError):
     """The resource does not exist for this user. Another user's thread or memory is reported the same way."""
 
@@ -509,12 +513,33 @@ SYSTEM = (
 class GeminiBrain:
     name = "Gemini"
 
+    # When the chosen model is overloaded or too slow, the same request goes to these models in turn
+    # (separate capacity at Google). Override with GEMINI_FALLBACK_MODELS="a,b"; empty disables fallback.
+    FALLBACK_MODELS = tuple(m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-flash-lite-latest").split(",") if m.strip())
+
     def __init__(self, key, model=MODEL):
         self.model = model
         self.key = key  # kept only to redact it from logged errors; never logged or put in state
-        self.llm = ChatGoogleGenerativeAI(
-            model=model, api_key=key, temperature=0, max_retries=1, timeout=90,
-        )
+        self.llm = self._client(model)
+        self.fallbacks = {}
+
+    def _client(self, model):
+        return ChatGoogleGenerativeAI(model=model, api_key=self.key, temperature=0, max_retries=0, timeout=40)
+
+    def call(self, schema, instruction, payload):
+        """Try the chosen model; if Google reports it overloaded or too slow, try each fallback model."""
+        models = [self.model] + [m for m in getattr(self, "FALLBACK_MODELS", ()) if m != self.model]
+        for i, name in enumerate(models):
+            if i == 0:
+                llm = self.llm
+            else:
+                llm = self.fallbacks.get(name) or self.fallbacks.setdefault(name, self._client(name))
+                log.warning("Gemini %s: %s is unavailable or overloaded; trying %s", schema.__name__, models[i - 1], name)
+            try:
+                return self._call(llm, schema, instruction, payload, retries=1 if i < len(models) - 1 else len(self.RETRY_DELAYS))
+            except ModelBusy as busy:
+                if i == len(models) - 1:
+                    raise AssistantError(str(busy)) from None
 
     # Transient provider failures (overload, server deadline, network timeout) are retried with backoff.
     TRANSIENT = ("503", "unavailable", "high demand", "overloaded", "504", "deadline", "timeout", "timed out",
@@ -522,11 +547,11 @@ class GeminiBrain:
     RETRY_DELAYS = (2, 6)
     RATE_LIMIT_WAIT = 40  # seconds, at most, for one per-minute 429
 
-    def call(self, schema, instruction, payload):
+    def _call(self, llm, schema, instruction, payload, retries=2):
         rate_waited = False
-        for attempt in range(len(self.RETRY_DELAYS) + 2):
+        for attempt in range(retries + 2):
             try:
-                result = self.llm.with_structured_output(schema).invoke([
+                result = llm.with_structured_output(schema).invoke([
                     ("system", SYSTEM + " " + instruction),
                     ("human", json.dumps(payload)),
                 ])
@@ -543,7 +568,7 @@ class GeminiBrain:
                 transient = any(word in message for word in self.TRANSIENT)
                 # A per-minute rate limit (not a daily quota) clears within a minute: wait once, as Google suggests.
                 per_minute = "429" in message and "per minute" in message and not rate_waited
-                retrying = (transient and attempt < len(self.RETRY_DELAYS)) or per_minute
+                retrying = (transient and attempt < retries) or per_minute
                 log.warning("Gemini %s call failed (attempt %d%s): %s: %s", schema.__name__, attempt + 1,
                             ", retrying" if retrying else "", type(exc).__name__, detail[:1200])
                 if per_minute:
@@ -555,16 +580,16 @@ class GeminiBrain:
                     time.sleep(self.RETRY_DELAYS[attempt] + random.random())
                     continue
                 label = type(exc).__name__.lower()
-                if "notfound" in label or "not found" in message:
-                    error = "This Gemini model is unavailable. Choose an available model in Settings."
+                if "notfound" in label or "not found" in message:  # retired or unknown model: try the next one
+                    raise ModelBusy("This Gemini model is unavailable. Choose an available model in Settings.") from None
                 elif any(word in message for word in ["api key", "unauth", "permission", "credential", "invalid argument"]):
                     error = "Gemini rejected the credentials or request. Check the API key and model in Settings."
                 elif any(word in message for word in ["quota", "resource_exhausted", "429"]):
                     error = "Gemini quota is unavailable. Retry later or explicitly choose the sample engine."
                 elif any(word in message for word in ["503", "high demand", "unavailable", "overloaded"]):
-                    error = "Gemini is temporarily overloaded. Retry in a moment or choose another model in Settings."
+                    raise ModelBusy("Gemini is temporarily overloaded at Google. Retry in a moment.") from None
                 elif any(word in message for word in ["504", "deadline", "timeout", "timed out"]):
-                    error = "Gemini took too long to respond. Retry in a moment or choose another model in Settings."
+                    raise ModelBusy("Gemini took too long to respond. Retry in a moment.") from None
                 else:
                     error = "Gemini could not return a valid response. Retry or check the connection in Settings."
                 raise AssistantError(error) from None

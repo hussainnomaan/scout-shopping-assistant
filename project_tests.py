@@ -1335,6 +1335,7 @@ class AutomaticMemoryTests(unittest.TestCase):
 
         brain = GeminiBrain.__new__(GeminiBrain)
         brain.key, brain.llm, brain.RATE_LIMIT_WAIT = "secret-key", Model(), 0
+        brain.model, brain.FALLBACK_MODELS, brain.fallbacks = "primary", (), {}
         self.assertEqual(brain.call(PreferenceExtraction, "x", {}), {"preferences": []})
         self.assertEqual(len(calls), 2)
         # A daily quota is not retried.
@@ -1343,6 +1344,37 @@ class AutomaticMemoryTests(unittest.TestCase):
         with self.assertRaises(AssistantError):
             brain.call(PreferenceExtraction, "x", {})
         self.assertEqual(len(calls), 1)
+
+    def test_overloaded_gemini_model_falls_back_to_another_model(self):
+        from shopping_assistant import PreferenceExtraction
+        used = []
+
+        class Model:
+            def __init__(self, name, busy):
+                self.name, self.busy = name, busy
+
+            def with_structured_output(self, schema):
+                return self
+
+            def invoke(self, messages):
+                used.append(self.name)
+                if self.busy:
+                    raise RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
+                return {"preferences": []}
+
+        brain = GeminiBrain.__new__(GeminiBrain)
+        brain.key, brain.model, brain.fallbacks = "secret-key", "primary", {}
+        brain.FALLBACK_MODELS, brain.RETRY_DELAYS = ("backup-a", "backup-b"), (0, 0)
+        brain.llm = Model("primary", busy=True)
+        brain._client = lambda name: Model(name, busy=name == "backup-a")
+        self.assertEqual(brain.call(PreferenceExtraction, "x", {}), {"preferences": []})
+        self.assertEqual(used[-1], "backup-b")
+        self.assertEqual(set(used), {"primary", "backup-a", "backup-b"})
+        # When every model is overloaded, the shopper gets one clear message.
+        brain._client, brain.fallbacks = (lambda name: Model(name, busy=True)), {}
+        with self.assertRaises(AssistantError) as caught:
+            brain.call(PreferenceExtraction, "x", {})
+        self.assertIn("overloaded", str(caught.exception))
 
     def test_accounts_memory_and_sessions_survive_restart(self):
         import tempfile
