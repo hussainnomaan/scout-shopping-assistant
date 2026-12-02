@@ -7,3 +7,7 @@ __pycache__/
 *.key
 .DS_Store
 .playwright-cli/
+data/
+*.db
+*.db-wal
+*.db-shm

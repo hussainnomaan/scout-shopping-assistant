@@ -1,7 +1,9 @@
-"""Capture actual Project 1 scenarios, using local sample rules or a running Gemini server.
+"""Capture actual Project 1 and Project 2 scenarios, using local sample rules or a running server.
 
-python run_demo.py                         # labeled sample engine
-python run_demo.py --server http://127.0.0.1:8000 --engine gemini
+python run_demo.py                                   # Project 1 scenarios, labeled sample engine
+python run_demo.py --project2                        # Project 2: agents, web demo failures, shared deals
+python run_demo.py --project2 --source web --server http://127.0.0.1:8000 --engine gemini
+                                                     # live Gemini + Tavily/Parallel keys held by the webapp
 """
 import argparse
 import json
@@ -31,11 +33,19 @@ class RemoteService:
             time.sleep(.3)
         raise TimeoutError("Scenario exceeded its execution limit.")
 
-    def start(self, user_id, request, mode="shop", engine="sample", use_memory=True):
+    def start(self, user_id, request, mode="shop", engine="sample", use_memory=True, data_source="catalog", faults=()):
         self.user_id = user_id
         if engine == "gemini" and self.request_delay:
             time.sleep(self.request_delay)
-        return self.wait(self.client.post("/api/runs", json={"user_id":user_id,"request":request,"mode":mode,"engine":engine,"use_memory":use_memory}))
+        return self.wait(self.client.post("/api/runs", json={"user_id":user_id,"request":request,"mode":mode,"engine":engine,
+                                                             "use_memory":use_memory,"data_source":data_source,"faults":list(faults)}))
+
+    def share(self, user_id, thread_id):
+        self.user_id = user_id
+        return self.wait(self.client.post(f"/api/runs/{thread_id}/share", json={"user_id":user_id}))
+
+    def deals(self):
+        return self.client.get("/api/deals").json()["deals"]
 
     def resume(self, user_id, thread_id, value):
         self.user_id = user_id
@@ -98,6 +108,47 @@ def demonstrate(service, engine="sample", user_id="demo-student", on_record=None
     return results, checks
 
 
+def demonstrate_project2(service, engine="sample", source="web_demo", user_id="demo-p2", other_user="demo-p2-friend"):
+    """Collaborating agents, failure handling, and shared memory. Decisions are scripted mock-human inputs."""
+    results, checks = {}, []
+    def record(name, result, expected, note=""):
+        results[name] = result
+        if result.get("error"):
+            raise RuntimeError(f"{name}: {result['error']}")
+        assert result["status"] == expected, (name, result["status"], expected)
+        agents = sorted({e.get("agent") for e in result.get("audit_log", [])} & {"planner", "researcher", "reviewer"})
+        line = (f"PASS {name}: expected={expected}; actual={result['status']}; agents={'+'.join(agents) or '-'}; "
+                f"source={result.get('source_label', '-')}" + (f"; {note}" if note else ""))
+        checks.append(line)
+        print(line, flush=True)
+        return result
+
+    goal = "Find over-ear headphones under $150 with noise cancellation. Ship to 60056."
+    r = record("web_search_paused", service.start(user_id, goal, engine=engine, data_source=source), "WAITING_APPROVAL")
+    offer = r["proposed_action"]["offer"]
+    assert offer["source_type"] == source and offer.get("evidence"), "web offer must carry a source quote"
+    checks[-1] += f"; pick={offer['product_name']} @ {offer['retailer']} {offer['total_price']}; tax={(r['proposed_action'].get('tax') or {}).get('tax')}"
+    bought = record("web_purchase_approved", service.resume(user_id, r["thread_id"], True), "SIMULATED_CONFIRMED")
+    s = record("share_paused", service.share(user_id, bought["thread_id"]), "SHARE_PROPOSED")
+    record("share_rejected", service.resume(user_id, s["thread_id"], False), "SHARE_REJECTED")
+    s = record("share_again_paused", service.share(user_id, bought["thread_id"]), "SHARE_PROPOSED")
+    record("deal_shared", service.resume(user_id, s["thread_id"], True), "DEAL_SHARED")
+    other = record("other_user_uses_shared_lead", service.start(other_user, goal, engine=engine, data_source=source), "WAITING_APPROVAL")
+    assert other["community_leads"] and not other["selected_memories"], "lead shared, private memory not shared"
+    checks[-1] += f"; leads={len(other['community_leads'])}; re-found={sum(1 for o in other['offers'] if o.get('community_lead'))}"
+    if source == "web_demo":
+        for fault, expected in [("provider_timeout", "WAITING_APPROVAL"), ("all_providers_down", "WAITING_APPROVAL"),
+                                ("prompt_injection", "WAITING_APPROVAL"), ("stale_results", "WAITING_APPROVAL"),
+                                ("bad_extraction", "WAITING_APPROVAL")]:
+            f = record("failure_" + fault, service.start(user_id, goal, engine=engine, data_source=source, faults=[fault]), expected)
+            research = f["research"]
+            checks[-1] += (f"; providers={[(a['provider'], a['ok']) for a in research['attempts']]}; fallback={research['fallback']}; "
+                           f"quarantined={len(research['quarantined'])}; revisions={f['revision_count']}; rejected={f['review']['rejected']}")
+    record("no_verified_match", service.start(user_id, "Find over-ear headphones under $15 with noise cancellation.", engine=engine, data_source=source), "NO_MATCHES")
+    results["shared_deals"] = service.deals()
+    return results, checks
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server")
@@ -105,7 +156,23 @@ if __name__ == "__main__":
     parser.add_argument("--output-dir", default=str(ROOT/"evidence"/"sample"))
     parser.add_argument("--request-delay", type=float, default=25, help="Seconds between live starts to respect model rate limits")
     parser.add_argument("--continue-evidence", action="store_true", help="Continue saved scenarios in the same running server without repeating approved writes")
+    parser.add_argument("--project2", action="store_true", help="Capture Project 2 multi-agent and failure scenarios")
+    parser.add_argument("--source", choices=["web_demo", "web", "catalog"], default="web_demo")
     args = parser.parse_args()
+    if args.project2:
+        folder = Path(args.output_dir if args.output_dir != str(ROOT/"evidence"/"sample") else ROOT/"evidence"/f"project2-{args.engine}-{args.source}")
+        folder.mkdir(parents=True, exist_ok=True)
+        if args.engine == "gemini" and not args.server:
+            parser.error("Use --server to run live Gemini with the keys held by the webapp.")
+        service = RemoteService(args.server, args.request_delay) if args.server else ShoppingService(search_keys={})
+        tag = uuid4().hex[:8]
+        results, checks = demonstrate_project2(service, args.engine, args.source, f"demo-{tag}", f"demo-{tag}-friend")
+        (folder/"scenarios.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+        (folder/"scenario_output.txt").write_text("\n".join(checks)+"\n", encoding="utf-8")
+        graph = service.client.get("/api/architecture").json() if args.server else service.architecture()
+        (folder/"graph.mmd").write_text(graph["mermaid"], encoding="utf-8")
+        print(f"Saved {len(results)} Project 2 scenario states to {folder}")
+        raise SystemExit(0)
     if args.engine=="gemini" and not args.server:
         parser.error("Use --server to run live Gemini with the key held by the webapp.")
     folder = Path(args.output_dir)

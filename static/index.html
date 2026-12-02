@@ -4,11 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#173c32">
-  <meta name="description" content="Scout is a memory-enabled shopping assistant built with Gemini and LangGraph. Compare sample headphone offers and inspect every step.">
+  <meta name="description" content="Scout is a multi-agent shopping assistant built with Gemini and LangGraph. A Planner, Researcher, and Reviewer search, verify, and compare headphone offers; you approve every action.">
   <title>Scout — Your shopping assistant</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/typography.css">
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/project2.css">
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -40,12 +41,13 @@
       <button class="nav-item active" data-view="shop">Shopping</button>
       <button class="nav-item" data-view="catalog">Catalog</button>
       <button class="nav-item" data-view="memory">Memory <span id="memory-count" class="nav-count">0</span></button>
+      <button class="nav-item" data-view="deals">Deals <span id="deal-count" class="nav-count">0</span></button>
       <button class="nav-item" data-view="architecture">Architecture</button>
     </nav>
     <div class="header-actions"><label class="engine-switch"><span class="connection-dot" id="connection-dot"></span><span id="engine-label">Gemini</span><svg><use href="#i-chevron"/></svg><select id="engine-select" aria-label="Assistant engine"><option value="gemini">Gemini</option><option value="sample">Sample engine · no LLM</option></select></label><button class="icon-button" id="top-settings" aria-label="Connection settings"><svg><use href="#i-settings"/></svg></button><button class="avatar" id="profile-button" aria-label="Workspace profile">BL</button></div>
   </header>
   <main id="content" tabindex="-1"><div class="loading-card"><span class="spinner"></span><p>Getting your workspace ready…</p></div></main>
-  <footer class="app-footer"><span class="footer-brand">scout. <span>Good finds. Clear minds.</span></span><span>Project 1 · Sample CSV · Simulated purchases</span><button class="subtle-link" id="footer-architecture">Every step, in the open <svg><use href="#i-arrow"/></svg></button></footer>
+  <footer class="app-footer"><span class="footer-brand">scout. <span>Good finds. Clear minds.</span></span><span>Project 2 · Planner, Researcher &amp; Reviewer agents · Simulated purchases</span><button class="subtle-link" id="footer-architecture">Every step, in the open <svg><use href="#i-arrow"/></svg></button></footer>
   <dialog id="modal"><div id="modal-content"></div></dialog>
   <div id="toast" role="status" aria-live="polite"></div>
 </body>

@@ -1,44 +1,134 @@
-# Scout Shopping Assistant
+# Scout Shopping Assistant — Project 2
 
-Scout is a Project 1 prototype with one Gemini-powered LangGraph agent, a sample CSV information source, explicit state, human approval, and reusable user memory. Its local webapp has Shopping, Catalog, Memory, and Architecture tabs. The Architecture tab reads the actual graph and highlights the latest execution path.
+Scout helps a shopper choose wireless headphones. In Project 2 the single agent from Project 1 becomes **three collaborating LangGraph agents with private and shared memory**, and it can search the **live web** through Tavily (primary) and Parallel (backup).
 
-All product names, retailer offers, prices, stock information, and purchase confirmations are fictional samples or simulations. Product lookup reads `headphones.csv`; there is no internet search or real checkout.
+| Agent | Does | Memory access | Can approve? |
+| --- | --- | --- | --- |
+| **Planner** | Understands the request, applies approved preferences, reads shared deal leads, plans, compares, recommends | Reads this user's private preferences and the shared deal board | No |
+| **Researcher** (subgraph) | Writes web queries, searches Tavily → Parallel with failover, withholds prompt-injection pages, extracts offers with a verbatim price quote; falls back to the labeled CSV if every provider fails | **None**: never receives the user ID, request text, or memories | No |
+| **Reviewer** (subgraph) | Verifies every web offer against its page, rejects stale or mismatched prices, ranks deterministically, records shared price history, estimates tax, sends feedback for **one** re-search when nothing passes | Shared namespaces only, through a store wrapper that cannot open private ones | No |
+| **You** | Approve every simulated purchase, memory write, and shared deal | — | Yes |
 
-![Scout shopping assistant frontend](evidence/catalog-expansion/catalog-expansion-home.png)
+All purchases are simulations. Web-demo pages are fictional recorded pages on reserved `.example` domains. Live web prices are real but unverified by any retailer API; tax is a labeled estimate.
 
-## Get the project
+![Scout Project 2 shopping view](evidence/project2-browser/1-recommendation.png)
+
+## Get the project and start the webapp
 
 ```sh
 git clone https://github.com/slab10000/scout-shopping-assistant.git
 cd scout-shopping-assistant
-```
-
-## Start the webapp
-
-Use Python 3.12, as in the labs. From the project folder:
-
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 python -m pip install -r requirements.txt
-python webapp.py
+python webapp.py                                          # http://127.0.0.1:8000
 ```
 
-Open <http://127.0.0.1:8000>. On Windows, activate with `.venv\Scripts\activate`. On this Mac, `Start Scout.command` also starts the server and reuses an existing local environment.
+* **Gemini**: gear button → Google API key (held in server memory only), or `GOOGLE_API_KEY`. The header's **Sample engine · no LLM** runs the same graphs with labeled local rules.
+* **Web search**: gear button → Tavily key (free tier: 1,000 credits/month, no card) and optionally a Parallel key, or `TAVILY_API_KEY` / `PARALLEL_API_KEY`. Keys are never written to state, checkpoints, exports, or the database.
+* **Storage**: SQLite at `data/scout.db` by default (preferences, shared deals, price history, checkpoints, thread list survive restarts). `--db PATH` changes it; `--memory-only` restores Project 1 behaviour.
+* **Shoppers**: click the avatar to switch between `shopper-001/002/003`, or open `/?user=name`. This is a simulated identity, not authentication.
 
-Open the connection settings using the gear button, enter a Google API key, and choose an available Gemini model. The default is `gemini-3.1-flash-lite`; `--model` or `GEMINI_MODEL` can change it. Gemini 3.5 Flash was also tested but returned intermittent high-demand responses. The earlier labs' model may no longer be available for generation on a particular account.
+## Where Scout searches
 
-Keys entered through Settings stay in server memory. They are never written to the catalog, source, checkpoint, run export, browser storage, or submission archive. The connection panel makes a small validation call before replacing the current configuration. For hidden terminal entry instead:
+The composer's **Search** menu selects the data source for each thread:
+
+| Source | What it is |
+| --- | --- |
+| **Live web search** | Tavily, then Parallel if Tavily fails. Needs at least one key. |
+| **Web demo (recorded pages, simulated)** | 73 recorded fictional product pages. No keys, deterministic, and includes the **Failure lab**. |
+| **Sample catalog (headphones.csv)** | The Project 1 CSV: 110 fictional offers. |
+
+## Project 2 demonstration script
+
+Use the sample engine and the web demo for a reproducible run, or Gemini with live web for the real thing.
+
+1. **Collaboration.** Ask: `Find over-ear headphones under $150 with noise cancellation. Ship to 60056.` The thinking trail tags each step Planner / Researcher / Reviewer. Cards show the source page, the quoted price text, the price-history insight, and an estimated IL tax. Open **How the agents worked together** for the full agent log.
+2. **Private memory stays private.** In Memory, approve `I generally prefer over-ear headphones.` A new thread applies it (Planner). The Researcher's input never contains it (tested).
+3. **Shared memory with consent.** Confirm the simulated purchase, then **Share this deal with other shoppers**. The Reviewer re-checks the offer, you approve the exact record (product, retailer, price, source; nothing about you), and it appears in **Deals**.
+4. **Another shopper benefits.** Switch to `shopper-002` and ask the same question. Their Planner gets the deal as a *lead*, the Researcher finds it again in fresh results ("Shared deal · re-checked"), and `shopper-001`'s preferences are not visible.
+5. **Failure lab** (web demo): choose a failure before searching.
+
+| Failure | What Scout does |
+| --- | --- |
+| Primary provider times out | Researcher fails over to the backup provider; notice shown |
+| All providers down | Falls back to the labeled sample catalog: "These are not live prices." |
+| Prompt-injection page | Researcher withholds it from the LLM; Reviewer quarantines it; purchase still needs you |
+| Stale prices | Reviewer rejects pages older than 14 days and sends feedback; the Researcher re-searches fresh pages (one loop max) |
+| Researcher misreads a price | Reviewer finds the price is not in the quoted source text and excludes the offer |
+
+6. **Restart** the server: threads (left panel), preferences, deals, and a pending approval are all still there.
+
+## Architecture
+
+```text
+Supervisor graph (25 nodes incl. START/END)
+intake ─shop→ understand → retrieve_memory ─→ plan_search → researcher ⇄ reviewer → compare_offers → recommend → approve_purchase → confirm | cancel
+        │      (Planner)     (Planner:          (Planner)    (subgraph)  (subgraph,   (Planner)        (Planner)    (human interrupt)
+        │                     private + shared)                          ≤1 revise)
+        ├─remember→ form_memory → approve_memory → save_memory | finish_memory
+        └─share───→ prepare_share (Reviewer) → approve_share (human) → publish_deal | finish_share
+Researcher subgraph: START ─catalog→ catalog_lookup │ ─web→ write_queries → web_search ─ok→ extract_offers │ ─all failed→ catalog_lookup
+Reviewer subgraph:   verify_sources → check_prices (writes shared price history) → estimate_tax → decide (pass | revise | no_matches)
+```
+
+The Architecture tab shows the native diagram of the compiled supervisor graph. Every node is clickable and opens its real Python source. Below it are the agent permission cards and both subgraph diagrams.
+
+**State vs. memory.** Thread state (request, constraints, plan, research, review, approval, audit log) is checkpointed per `thread_id` by `SqliteSaver`. Reusable memory lives in `SqliteStore`:
+
+| Namespace | Contents | Written by | Read by |
+| --- | --- | --- | --- |
+| `("users", id, "shopping")` | Approved preferences with history and provenance | Memory path after approval | Planner only |
+| `("shared", "deals")` | Deals a shopper approved for sharing | `publish_deal` after approval | Every shopper's Planner (as leads) |
+| `("shared", "price_history", product)` | Verified price observations (no user data) | Reviewer | Reviewer (price insight) |
+
+**Permissions are enforced in code, not just described.** `agent_view()` copies only each agent's allowed state fields into its subgraph. `SharedStore` raises `PermissionError` for any non-shared namespace. Agents cannot resume an interrupt; only a strict boolean from the human can. See `AGENTS` in `shopping_assistant.py`.
+
+**Verification rules (Reviewer).** A web offer is used only if (1) its URL was returned by the search provider; (2) its quoted text appears in that page; (3) the extracted price appears in the quote; (4) the page is not older than 14 days; and (5) the page contains no agent-directed instructions. Web offers are filtered and ranked on **item price only**: shipping is not extracted, verified, or compared (sample-catalog offers still use known delivered cost, and unknown catalog shipping cannot win). A named brand (`brands`) and model (`exact_model`, normalized containment, so "AirPods" matches "AirPods Pro 2") are hard filters ("Different brand" / "Different model"). The Researcher searches major US retailer and brand-store pages first and retries once on the open web if they return no matching offer. Unlisted features (fit, ANC, battery, condition) are *uncertain*, never a match. Budget comparisons stay pre-tax, and the tax estimate is shown separately.
+
+After changing graph nodes or edges: `python tools/build_architecture.py --render` (Mermaid.INK) or `--render --local` (offline, needs `npx mmdc` and Chrome). After editing Python only: `python tools/build_architecture.py`.
+
+## Tests and evidence
 
 ```sh
-python webapp.py --prompt-key
+python project_tests.py            # 56 checks: 32 Project 1 regression + 24 Project 2
+python run_demo.py --project2      # 13 captured Project 2 scenarios -> evidence/project2-sample-web_demo/
+python run_demo.py                 # Project 1 scenarios (still pass)
+python tools/build_notebook_p2.py  # rebuilds the executed Project 2 notebook
+# Live: start webapp with keys, then
+python run_demo.py --project2 --source web --server http://127.0.0.1:8000 --engine gemini
 ```
 
-An existing `GOOGLE_API_KEY` environment variable is also supported. Do not include its value in source or submission files. Server restart clears the connection unless that environment variable is present.
+Project 2 tests cover agent order and labels, the Researcher never receiving private data, the shared-store permission wrapper, source/quote/price verification, unconfirmed shipping, uncertain unknown features, provider failover, all-provider fallback, prompt-injection quarantine (before extraction and at review), the bounded stale-price feedback loop, misread prices, invented `result_index` values, Tavily/Parallel adapter mapping and error classification (using recorded-shape fakes), the share consent flow and its privacy, cross-user leads, shared price-history insight, tax estimate, SQLite persistence across restart (including a pending approval), concurrent SQLite access from web threads, and the new HTTP endpoints (keys never echoed).
 
-The header's **Sample engine · no LLM** option runs the same graph using deliberately limited local rules. Select it explicitly for practice without a key. Gemini errors never silently switch engines. The live engine may return quota, timeout, schema-validation, or model-availability errors; the frontend reports them without approving or completing an action.
+Evidence: `evidence/project2-sample-web_demo/` (scenario states and output), `evidence/project2-browser/` (screenshots from a headless-Chrome run), `evidence/project2_test_output.txt`.
 
-## Shopping and approval
+**Not verified in this build environment:** live Gemini, Tavily, and Parallel calls (no network access to those APIs here). The adapters follow the SDKs' documented response shapes and are tested with fakes. Run the live command above once with your keys and commit the resulting `evidence/project2-gemini-web/` folder.
+
+## Limitations
+
+* Local single-process prototype; simulated user IDs are not authentication. Run on loopback.
+* Live-web extraction depends on what the page text contains. Many pages omit shipping or stock, so those offers become *uncertain* rather than recommended. Some retailers block crawlers.
+* Prices are verified against the fetched page, not against a retailer API. Prices can change between search and purchase. Purchases are simulated.
+* Tax is a state-base-rate estimate from a small table (local taxes excluded).
+* Prompt-injection detection is pattern-based. It catches common phrasings and is backed by structural limits (schema-only LLM output, verbatim-quote checks, no agent approval), but it is not complete.
+* The Reviewer allows one re-search per request, by design, to bound cost and latency.
+* Price history is per product + condition. Insights only appear after observations on at least two different days.
+
+## Files
+
+* `shopping_assistant.py`: supervisor graph, Planner nodes, Researcher and Reviewer subgraphs, permissions, persistence, service, CLI (`--source`, `--db`, `--user`).
+* `scout_tools.py`: Tavily/Parallel/demo providers and failover, injection scan, source verification, tax estimate, price history.
+* `webapp.py`, `static/` (`project2.css` holds the new styles): FastAPI backend and frontend with Shopping, Catalog, Memory, Deals, and Architecture tabs.
+* `web_demo_pages.json` (built by `tools/build_web_demo.py`), `headphones.csv`.
+* `project_tests.py`, `run_demo.py`, `evidence/`, `Project_2_Multi_Agent_Scout.ipynb`, `PROJECT_2.md` (write-up draft), and Project 1's notebook, report, and plan.
+
+---
+
+## Project 1 details (still valid)
+
+The sections below describe Project 1 behaviour that Project 2 keeps: the catalog, the memory policy, and approval. Where they mention in-memory storage, Project 2 now defaults to SQLite (`--memory-only` restores the old behaviour). The `search_catalog` node is now the Researcher's `catalog_lookup` step.
+
+### Shopping and approval
 
 Try:
 
@@ -54,7 +144,7 @@ The graph pauses at `approve_purchase`. **Confirm simulation** resumes with `Tru
 
 Use **Inspect saved state** to inspect checkpoint values and the waiting node. **Export run** downloads the actual state and audit log. **New thread** creates another execution history; approved user memory remains available in the same running server. A new request does not implicitly continue a previous request or inherit its budget.
 
-## Memory demonstration
+### Memory demonstration
 
 In the Memory tab, propose these statements one at a time and approve each exact proposal:
 
@@ -81,7 +171,7 @@ The new condition record supersedes the old one. **Show history** displays the o
 
 `STORE` means eligible for approval, not already written. `TEMPORARY` input, such as “Refurbished is acceptable for this purchase,” is not stored as a general preference. Sensitive, third-party, and unsupported candidates return `HUMAN_REVIEW`, which ends without a write and asks for a supported safe preference. This small prototype supports bounded fit, condition, noise-cancellation, battery, and ranking preferences rather than arbitrary autobiographical memory.
 
-## Expanded catalog
+### Expanded catalog
 
 The catalog contains 36 fictional models and 110 offers across the same three sample retailers. The latest expansion adds 30 independently illustrated models and 90 offers while preserving the original 20 rows. All three form factors, six brands, five colors, ANC and standard audio, varied battery life, new and refurbished conditions, stock exclusions, and unknown shipping are represented. The practice engine recognizes full model names and product IDs directly from the CSV. Gemini extracts the requested model from the request. Gemini writes search steps; Python binds the exact validated filters, ranking, and result limit, so planning cannot introduce extra requirements for unfamiliar models. The frontend counts and suggested product budgets are derived from current offers.
 
@@ -89,7 +179,7 @@ Earlier Gemini and frontend-v2 evidence is preserved as a record of the original
 
 `evidence/llm-comparison/` captures the current comparison-to-recommendation workflow with live Gemini, including both structured model inputs and outputs. The run verifies that the comparison receives all 110 search results and two applied preferences, and that the final recommendation receives the actual comparison output. Its regression capture contains 31 passing checks, including context handoff, comparison coverage, invalid offer IDs, provider errors, and no-match behavior. The notebook prints the comparison bullets and final explanation using the explicitly labeled sample engine.
 
-## Frontend design
+### Frontend design
 
 The responsive webapp implements the approved Scout concepts: warm ivory, deep green, orange actions, editorial serif headings, and horizontal navigation. Shopping includes a photographic hero, animated SVG soundwaves, a live reasoning trail, price comparisons, and explicit approval controls. Catalog has searchable offer cards and retailer comparison dialogs. Memory shows readable preferences, approval provenance, correction history, and the exact proposal before saving. Architecture displays the exact native LangGraph PNG with click targets extracted from Mermaid’s rendered node geometry. Selecting any node shows its actual Python function, source line numbers, explanation, directly read and returned state fields, graph routing, and expandable supporting functions. START and END show their real wiring rather than invented functions. The panel also includes graph construction, diagram enlargement, state inspection, and Mermaid export.
 
@@ -107,7 +197,7 @@ python tools/build_architecture.py
 
 If graph nodes or edges change, regenerate both layout and image with `python tools/build_architecture.py --render`. That drawing operation uses LangGraph’s Mermaid.INK renderer and makes no LLM calls. Runtime browsing uses the saved local files. Regression checks reject stale Python snippets or a diagram that no longer matches the compiled graph.
 
-## Architecture and lab continuity
+### Architecture and lab continuity
 
 `shopping_assistant.py` uses `# %%` sections, `TypedDict`, small node functions, partial dictionary updates, `StateGraph`, and conditional edges. Gemini integration follows Lab 1; interrupts, strict boolean decisions, checkpoints, and thread IDs follow Lab 2; memory selection and corrections adapt Lab 3; Pydantic output schemas and `InMemoryStore` follow Week 5.
 
@@ -132,7 +222,7 @@ Memory ranking uses `0.65 * relevance + 0.25 * importance + 0.10 * recency`, whe
 
 Catalog comparison uses decimal arithmetic. Unknown shipping cannot win a delivered-cost comparison. Stock, condition, feature, and budget requirements are hard filters. Equivalent offers share exact model/variant and condition; the cheapest known delivered offer is selected before different models are ranked. Price, battery, and noise-cancellation priorities use deterministic ordering. Balanced ranking uses manual weights: 55% inverse cost, 25% battery hours normalized by 60, and 20% ANC presence. This is a transparent comparison policy, not a quality or review rating.
 
-## Tests and captured scenarios
+### Tests and captured scenarios
 
 ```sh
 python project_tests.py
@@ -148,32 +238,3 @@ The regression suite uses labeled sample rules and deliberately invalid-output s
 
 The earlier captured submission includes 15 scenario states for each engine on the original six-model catalog. The expanded catalog passes 24 local checks; its updated sample scenarios are under `evidence/catalog-expansion/sample`. The live run used Gemini 3.1 Flash Lite. Provider high-demand and quota errors occurred during earlier attempts; the live harness continued from saved evidence in the same running server, retaining its original approved memory instead of replaying writes. `run_metadata.json` records that continuation. Use `--continue-evidence` only while that original server is still running; a server restart requires a fresh demo.
 
-## Limitations and contributions
-
-This is a local, single-process educational prototype. Run it on loopback. Simulated user IDs and server-side thread ownership checks demonstrate memory boundaries; they are not production authentication. Browser state is not restored after a page refresh, although the Python process retains its graph and memory. Up to 250 HTTP jobs are allowed per server session to bound demo accumulation.
-
-Sample specifications are not independent product measurements. Gemini prose is constrained to supplied evidence but is not a general factual guarantee. The supported memory vocabulary and ranking policy are intentionally small. Price comparison excludes tax and live retailer verification. No shared memory, multi-agent coordination, database persistence, or real purchasing is implemented.
-
-### Team 1 work split
-
-The work is divided into three equal parts. Each member owns, tests, documents, and demonstrates one part.
-
-| Member | Part | Main responsibilities | Main files |
-| --- | --- | --- | --- |
-| Blas Moreno Laguna | Agent workflow and Gemini integration | LangGraph state, nodes, and conditional routing; Gemini request understanding, search planning, and recommendation with Pydantic schemas; budget clarification; purchase approval, confirmation, and cancellation | `shopping_assistant.py` (state, graph, LLM nodes, approval nodes) |
-| Yasaa Usman Ahmad Khan | Reusable memory | Memory formation policy (`STORE`, `TEMPORARY`, `HUMAN_REVIEW`); memory approval; `InMemoryStore` user namespaces; ranking and retrieval; corrections, superseded records, and history; memory tests and scenarios | `shopping_assistant.py` (memory nodes and ranking), memory cases in `project_tests.py` and `run_demo.py` |
-| Mohammad Noman Hussain | Catalog tool, web app, and documentation | `headphones.csv`; CSV search tool and offer comparison with decimal totals; FastAPI backend and frontend; architecture diagram, notebook, report, and README; evidence capture | `headphones.csv`, `search_catalog` and comparison in `shopping_assistant.py`, `webapp.py`, `static/`, `architecture.*`, `Project_1_Report.pdf`, notebook |
-
-Shared by all three: problem definition, workflow design review, scenario testing, and the live demonstration. Implementation and documentation were prepared with Codex assistance.
-
-## Files
-
-- `shopping_assistant.py`: core agent, tool, memory logic, service, and CLI.
-- `webapp.py` and `static/`: local HTTP backend and responsive frontend.
-- `headphones.csv`: 110 fictional offers across 36 models and three retailers.
-- `Project_1_Shopping_Assistant.ipynb`: executed sample walkthrough and live option.
-- `project_tests.py`, `run_demo.py`, and `evidence/`: verification and captured results.
-- `architecture.mmd`, `architecture.svg`, and `Project_1_Report.pdf`: submission documentation.
-- `requirements.txt`: tested direct dependencies.
-
-CLI examples: `python shopping_assistant.py --sample`, or `python shopping_assistant.py` for a hidden Gemini key prompt. Prefix a CLI memory candidate with `remember:`.
