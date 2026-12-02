@@ -1,0 +1,3 @@
+# Tools for the report and screenshots (not needed to run or deploy Scout)
+reportlab==5.1.3
+playwright==1.65.3
