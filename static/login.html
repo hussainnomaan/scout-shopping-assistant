@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#173c32">
+  <title>Scout — Log in</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/typography.css">
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/project2.css">
+  <script src="/static/auth.js" defer></script>
+</head>
+<body class="auth-body">
+  <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6Zm-4 10 3 3 5-6"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="4"/><path d="M9 1v4m6-4v4M9 19v4m6-4v4M1 9h4m-4 6h4M19 9h4m-4 6h4M9 9h6v6H9Z"/></symbol>
+  </svg>
+  <header class="site-header auth-header">
+    <a class="brand" href="/login" aria-label="Scout"><svg class="brand-mark"><use href="#i-spark"/></svg><span>scout<span class="brand-period">.</span></span></a>
+  </header>
+  <main class="auth-main" id="content">
+    <section class="auth-copy">
+      <div class="page-eyebrow">YOUR OWN SHOPPING ASSISTANT</div>
+      <h1 id="auth-title">Welcome <em>back.</em></h1>
+      <p>Each account has its own searches, approvals, and remembered preferences. Nobody else can see them. Shared deals stay anonymous.</p>
+      <ul class="auth-points">
+        <li><svg><use href="#i-memory"/></svg>Scout remembers what you say you prefer, and you can undo it.</li>
+        <li><svg><use href="#i-shield"/></svg>Purchases are simulated and always wait for your approval.</li>
+      </ul>
+    </section>
+    <form class="memory-form-panel auth-panel" id="auth-form" novalidate>
+      <h2 id="auth-heading">Log in</h2>
+      <p id="auth-sub">Use the username or email you signed up with.</p>
+      <label class="field-label" for="username">Username or email</label>
+      <input class="auth-input" id="username" name="username" autocomplete="username" required minlength="3" maxlength="64">
+      <div id="name-field" hidden>
+        <label class="field-label" for="display-name">Your name <span class="muted-small">(optional, shown in the header)</span></label>
+        <input class="auth-input" id="display-name" name="display_name" autocomplete="name" maxlength="60">
+      </div>
+      <div id="invite-field" hidden>
+        <label class="field-label" for="invite-code">Invite code</label>
+        <input class="auth-input" id="invite-code" name="invite_code" autocomplete="off" maxlength="200">
+      </div>
+      <label class="field-label" for="password">Password</label>
+      <input class="auth-input" id="password" name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="256">
+      <p class="auth-error" id="auth-error" role="alert" hidden></p>
+      <button class="primary-button" id="auth-submit">Log in <svg><use href="#i-arrow"/></svg></button>
+      <p class="auth-switch" id="auth-switch">New to Scout? <a href="/signup">Create an account</a></p>
+    </form>
+  </main>
+</body>
+</html>

@@ -1,0 +1,19 @@
+.venv
+.env
+.env.*
+data
+*.db
+*.db-wal
+*.db-shm
+__pycache__
+evidence
+tools
+*.ipynb
+*.pdf
+architecture.svg
+architecture.mmd
+Start Scout.command
+project_tests.py
+run_demo.py
+PROJECT_PLAN.md
+.playwright-cli

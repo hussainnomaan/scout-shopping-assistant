@@ -1,0 +1,13 @@
+PASS web_search_paused: expected=WAITING_APPROVAL; actual=WAITING_APPROVAL; agents=planner+researcher+reviewer; source=Web demo (recorded pages, simulated); pick=Aura Travel @ northwind-audio.example 118.99; tax=7.44
+PASS web_purchase_approved: expected=SIMULATED_CONFIRMED; actual=SIMULATED_CONFIRMED; agents=planner+researcher+reviewer; source=Web demo (recorded pages, simulated)
+PASS share_paused: expected=SHARE_PROPOSED; actual=SHARE_PROPOSED; agents=reviewer; source=None
+PASS share_rejected: expected=SHARE_REJECTED; actual=SHARE_REJECTED; agents=reviewer; source=None
+PASS share_again_paused: expected=SHARE_PROPOSED; actual=SHARE_PROPOSED; agents=reviewer; source=None
+PASS deal_shared: expected=DEAL_SHARED; actual=DEAL_SHARED; agents=reviewer; source=None
+PASS other_user_uses_shared_lead: expected=WAITING_APPROVAL; actual=WAITING_APPROVAL; agents=planner+researcher+reviewer; source=Web demo (recorded pages, simulated); leads=1; re-found=1
+PASS failure_provider_timeout: expected=WAITING_APPROVAL; actual=WAITING_APPROVAL; agents=planner+researcher+reviewer; source=Web demo (recorded pages, simulated); providers=[('demo-primary', False), ('demo-backup', True), ('demo-backup', True)]; fallback=False; quarantined=0; revisions=0; rejected=0
+PASS failure_all_providers_down: expected=WAITING_APPROVAL; actual=WAITING_APPROVAL; agents=planner+researcher+reviewer; source=Sample catalog (headphones.csv); providers=[('demo-primary', False), ('demo-backup', False)]; fallback=True; quarantined=0; revisions=0; rejected=0
+PASS failure_prompt_injection: expected=WAITING_APPROVAL; actual=WAITING_APPROVAL; agents=planner+researcher+reviewer; source=Web demo (recorded pages, simulated); providers=[('demo-primary', True), ('demo-primary', True)]; fallback=False; quarantined=1; revisions=0; rejected=1
+PASS failure_stale_results: expected=WAITING_APPROVAL; actual=WAITING_APPROVAL; agents=planner+researcher+reviewer; source=Web demo (recorded pages, simulated); providers=[('demo-primary', True), ('demo-primary', True), ('demo-primary', True)]; fallback=False; quarantined=0; revisions=1; rejected=0
+PASS failure_bad_extraction: expected=WAITING_APPROVAL; actual=WAITING_APPROVAL; agents=planner+researcher+reviewer; source=Web demo (recorded pages, simulated); providers=[('demo-primary', True), ('demo-primary', True)]; fallback=False; quarantined=0; revisions=0; rejected=1
+PASS no_verified_match: expected=NO_MATCHES; actual=NO_MATCHES; agents=planner+researcher+reviewer; source=Web demo (recorded pages, simulated)
