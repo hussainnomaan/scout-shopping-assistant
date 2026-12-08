@@ -177,13 +177,13 @@
     },
     "image_sha256": "798e2c30670f2bc4459a885ca1a66e0bbeb792547de68e1d9f1e32924391f37d"
   },
-  "source_sha256": "00b47788eefdb2f782589251a9f36edd8013a424c73b43aa1f7a09a34af356df",
+  "source_sha256": "896f0708e63ffc2a60992872adb3d24c7f5ffd7c23c18169c6871046633e11fc",
   "node_details": {
     "__start__": {
       "name": "__start__",
       "file": "shopping_assistant.py",
-      "line": 690,
-      "end_line": 690,
+      "line": 773,
+      "end_line": 773,
       "code": "g.add_edge(START, \"intake\")",
       "kind": "builtin",
       "reads": [],
@@ -193,8 +193,8 @@
     "intake": {
       "name": "intake",
       "file": "shopping_assistant.py",
-      "line": 512,
-      "end_line": 515,
+      "line": 583,
+      "end_line": 586,
       "code": "def intake(s):\n    return {\"status\": \"STARTED\", \"approved\": False, \"confirmed\": False,\n            \"model_id\": getattr(brain_for(s[\"engine\"]), \"model\", \"sample-rules\"),\n            \"clarification_count\": 0, **event(\"intake\", f\"Started {s['mode']} request using {s['engine']}\")}",
       "kind": "function",
       "reads": [
@@ -213,8 +213,8 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         }
       ],
@@ -222,8 +222,8 @@
         {
           "name": "Conditional routing",
           "file": "shopping_assistant.py",
-          "line": 691,
-          "end_line": 691,
+          "line": 774,
+          "end_line": 774,
           "code": "g.add_conditional_edges(\"intake\", lambda s: s[\"mode\"], {\"shop\": \"understand\", \"remember\": \"form_memory\"})"
         }
       ]
@@ -231,8 +231,8 @@
     "understand": {
       "name": "understand",
       "file": "shopping_assistant.py",
-      "line": 517,
-      "end_line": 519,
+      "line": 588,
+      "end_line": 590,
       "code": "def understand(s):\n    c = Constraints.model_validate(brain_for(s[\"engine\"]).understand(s[\"request\"])).model_dump()\n    return {\"constraints\": c, \"status\": \"UNDERSTOOD\", **event(\"understand\", \"Validated explicit request constraints\", \"llm\" if s[\"engine\"] == \"gemini\" else \"sample_rules\")}",
       "kind": "function",
       "reads": [
@@ -248,31 +248,31 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         },
         {
           "name": "GeminiBrain.understand",
           "file": "shopping_assistant.py",
-          "line": 173,
-          "end_line": 180,
-          "code": "def understand(self, request):\n    return self.call(Constraints,\n        \"Extract ONLY explicit constraints. Do not assume a budget, form factor, or condition. \"\n        \"Interpret earbuds as in-ear and ANC as noise_cancelling=true. \"\n        \"If refurbished is acceptable alongside new, condition=any. \"\n        \"If a brand name is mentioned (Aura, Form, Echo, Pulse, Vale, Orbit or similar), set brand to the exact brand string. \"\n        \"Use unsupported only for clearly non-headphone shopping. Later clarification overrides earlier text.\",\n        {\"request\": request})"
+          "line": 174,
+          "end_line": 181,
+          "code": "def understand(self, request):\n    return self.call(Constraints,\n        \"Extract ONLY explicit constraints. Do not assume a budget, form factor, or condition. \"\n        \"Interpret earbuds as in-ear and ANC as noise_cancelling=true. \"\n        \"If refurbished is acceptable alongside new, condition=any. \"\n        \"If any brand name is mentioned, set brand to that string (even if it is not in the sample catalog). \"\n        \"Use unsupported only for clearly non-headphone shopping. Later clarification overrides earlier text.\",\n        {\"request\": request})"
         },
         {
           "name": "SampleBrain.understand",
           "file": "shopping_assistant.py",
-          "line": 243,
-          "end_line": 285,
-          "code": "def understand(self, request):\n    t = request.lower()\n    c = Constraints().model_dump()\n    if any(x in t for x in [\"laptop\", \"television\", \"refrigerator\", \"phone case\"]):\n        c[\"category\"] = \"unsupported\"\n    amounts = re.findall(r\"(?:under|budget(?: is| of)?|up to|below|\\$)\\s*\\$?(\\d+(?:\\.\\d+)?)\", t)\n    if amounts:\n        c[\"budget\"] = float(amounts[-1])\n    for fit in [\"over-ear\", \"on-ear\", \"in-ear\"]:\n        if fit in t:\n            c[\"form_factor\"] = fit\n    if \"earbuds\" in t:\n        c[\"form_factor\"] = \"in-ear\"\n    if re.search(r\"\\bnew\\b\", t):\n        c[\"condition\"] = \"new\"\n    if \"refurbished only\" in t:\n        c[\"condition\"] = \"refurbished\"\n    elif \"refurbished\" in t and any(x in t for x in [\"acceptable\", \"okay\", \"allow\", \"fine\", \"include\"]):\n        c[\"condition\"] = \"any\"\n    if \"noise cancellation\" in t or \"noise-cancelling\" in t or \"anc\" in t:\n        c[\"noise_cancelling\"] = True\n    if \"without anc\" in t or \"no noise cancellation\" in t:\n        c[\"noise_cancelling\"] = False\n    if \"cheapest\" in t or \"lowest price\" in t:\n        c[\"priority\"] = \"price\"\n    elif \"battery\" in t:\n        c[\"priority\"] = \"battery\"\n    elif \"prioritize noise\" in t:\n        c[\"priority\"] = \"noise_cancelling\"\n    # Read model names and brands from the same CSV so new catalog entries work without\n    # maintaining a second hand-written list in the practice engine.\n    products = {row[\"product_id\"]: row for row in read_catalog(self.catalog_path)}\n    brands = sorted({row[\"brand\"] for row in products.values()}, key=len, reverse=True)\n    for brand in brands:\n        if re.search(r\"(?<!\\w)\" + re.escape(brand.lower()) + r\"(?!\\w)\", t):\n            c[\"brand\"] = brand\n            break\n    for row in sorted(products.values(), key=lambda row: len(row[\"product_name\"]), reverse=True):\n        aliases = [row[\"product_name\"], row[\"product_id\"]]\n        if any(re.search(r\"(?<!\\w)\" + re.escape(alias.lower()) + r\"(?!\\w)\", t) for alias in aliases):\n            c[\"exact_model\"] = row[\"product_name\"]\n            break\n    return Constraints.model_validate(c).model_dump()"
+          "line": 244,
+          "end_line": 291,
+          "code": "def understand(self, request):\n    t = request.lower()\n    c = Constraints().model_dump()\n    if any(x in t for x in [\"laptop\", \"television\", \"refrigerator\", \"phone case\"]):\n        c[\"category\"] = \"unsupported\"\n    amounts = re.findall(r\"(?:under|budget(?: is| of)?|up to|below|\\$)\\s*\\$?(\\d+(?:\\.\\d+)?)\", t)\n    if amounts:\n        c[\"budget\"] = float(amounts[-1])\n    for fit in [\"over-ear\", \"on-ear\", \"in-ear\"]:\n        if fit in t:\n            c[\"form_factor\"] = fit\n    if \"earbuds\" in t:\n        c[\"form_factor\"] = \"in-ear\"\n    if re.search(r\"\\bnew\\b\", t):\n        c[\"condition\"] = \"new\"\n    if \"refurbished only\" in t:\n        c[\"condition\"] = \"refurbished\"\n    elif \"refurbished\" in t and any(x in t for x in [\"acceptable\", \"okay\", \"allow\", \"fine\", \"include\"]):\n        c[\"condition\"] = \"any\"\n    if \"noise cancellation\" in t or \"noise-cancelling\" in t or \"anc\" in t:\n        c[\"noise_cancelling\"] = True\n    if \"without anc\" in t or \"no noise cancellation\" in t:\n        c[\"noise_cancelling\"] = False\n    if \"cheapest\" in t or \"lowest price\" in t:\n        c[\"priority\"] = \"price\"\n    elif \"battery\" in t:\n        c[\"priority\"] = \"battery\"\n    elif \"prioritize noise\" in t:\n        c[\"priority\"] = \"noise_cancelling\"\n    # Read model names and brands from the same CSV so new catalog entries work without\n    # maintaining a second hand-written list in the practice engine.\n    products = {row[\"product_id\"]: row for row in read_catalog(self.catalog_path)}\n    brands = sorted({row[\"brand\"] for row in products.values()}, key=len, reverse=True)\n    for brand in brands:\n        if re.search(r\"(?<!\\w)\" + re.escape(brand.lower()) + r\"(?!\\w)\", t):\n            c[\"brand\"] = brand\n            break\n    # Capture any capitalized brand-like token for Tavily even if not in the catalog.\n    if not c.get(\"brand\"):\n        m = re.search(r\"\\b([A-Z][a-zA-Z0-9&]+(?:\\s+[A-Z][a-zA-Z0-9&]+)?)\\b\", request)\n        if m and m.group(1).lower() not in {\"find\", \"the\", \"and\", \"with\", \"under\", \"over\", \"new\"}:\n            c[\"brand\"] = m.group(1)\n    for row in sorted(products.values(), key=lambda row: len(row[\"product_name\"]), reverse=True):\n        aliases = [row[\"product_name\"], row[\"product_id\"]]\n        if any(re.search(r\"(?<!\\w)\" + re.escape(alias.lower()) + r\"(?!\\w)\", t) for alias in aliases):\n            c[\"exact_model\"] = row[\"product_name\"]\n            break\n    return Constraints.model_validate(c).model_dump()"
         }
       ],
       "routing": [
         {
           "name": "Next edge",
           "file": "shopping_assistant.py",
-          "line": 692,
-          "end_line": 692,
+          "line": 775,
+          "end_line": 775,
           "code": "g.add_edge(\"understand\", \"retrieve_memory\")"
         }
       ]
@@ -280,8 +280,8 @@
     "retrieve_memory": {
       "name": "retrieve_memory",
       "file": "shopping_assistant.py",
-      "line": 521,
-      "end_line": 538,
+      "line": 592,
+      "end_line": 609,
       "code": "def retrieve_memory(s):\n    ranked, chosen = rank_memories(records(store, s[\"user_id\"]), s[\"constraints\"]) if s.get(\"use_memory\", True) else ([], [])\n    effective = dict(s[\"constraints\"])\n    applied = []\n    for row in chosen:\n        key = row[\"key\"]\n        if effective.get(key) is None:\n            value = row[\"value\"]\n            if key == \"noise_cancelling\":\n                value = value == \"true\"\n            elif key == \"min_battery_hours\":\n                value = int(value)\n            effective[key] = value\n            applied.append(row[\"memory_id\"])\n    chosen = [{**r, \"applied\": r[\"memory_id\"] in applied} for r in chosen]\n    return {\"ranked_memories\": ranked, \"selected_memories\": chosen,\n            \"effective_constraints\": Constraints.model_validate(effective).model_dump(),\n            **event(\"retrieve_memory\", f\"Retrieved {len(chosen)} records; applied {len(applied)}\", \"memory_read\")}",
       "kind": "function",
       "reads": [
@@ -299,29 +299,29 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         },
         {
           "name": "rank_memories",
           "file": "shopping_assistant.py",
-          "line": 493,
-          "end_line": 505,
+          "line": 564,
+          "end_line": 576,
           "code": "def rank_memories(data, constraints):\n    ranked = []\n    clock = datetime.now(timezone.utc)\n    for row in data:\n        if row[\"status\"] != \"active\":\n            continue\n        relevance = 1.0 if constraints[\"category\"] == \"headphones\" and row[\"scope\"] in {\"headphones\", \"shopping\"} else 0\n        age = max(0, (clock - datetime.fromisoformat(row[\"observed_at\"])).total_seconds() / 86400)\n        recency = 1 / (1 + age / 30)\n        score = .65 * relevance + .25 * row[\"importance\"] + .10 * recency\n        ranked.append({**row, \"relevance\": relevance, \"recency\": round(recency, 4), \"score\": round(score, 4)})\n    ranked.sort(key=lambda r: (-r[\"score\"], r[\"memory_id\"]))\n    return ranked, [r for r in ranked if r[\"relevance\"] >= .5][:3]"
         },
         {
           "name": "records",
           "file": "shopping_assistant.py",
-          "line": 488,
-          "end_line": 490,
+          "line": 559,
+          "end_line": 561,
           "code": "def records(store, user_id, history=False):\n    data = [{\"memory_id\": item.key, **item.value} for item in store.search(namespace(user_id), limit=1000)]\n    return sorted([r for r in data if history or r[\"status\"] == \"active\"], key=lambda r: r[\"observed_at\"])"
         },
         {
           "name": "ready",
           "file": "shopping_assistant.py",
-          "line": 540,
-          "end_line": 547,
+          "line": 611,
+          "end_line": 618,
           "code": "def ready(s):\n    if s[\"constraints\"][\"category\"] == \"unsupported\":\n        return \"unsupported\"\n    if s[\"effective_constraints\"][\"budget\"] is None and s[\"clarification_count\"] < 2:\n        return \"clarify\"\n    if s[\"effective_constraints\"][\"budget\"] is None:\n        return \"insufficient\"\n    return \"plan_search\""
         }
       ],
@@ -329,8 +329,8 @@
         {
           "name": "Conditional routing",
           "file": "shopping_assistant.py",
-          "line": 693,
-          "end_line": 693,
+          "line": 776,
+          "end_line": 776,
           "code": "g.add_conditional_edges(\"retrieve_memory\", ready, {n: n for n in [\"unsupported\", \"clarify\", \"insufficient\", \"plan_search\"]})"
         }
       ]
@@ -338,8 +338,8 @@
     "clarify": {
       "name": "clarify",
       "file": "shopping_assistant.py",
-      "line": 549,
-      "end_line": 556,
+      "line": 620,
+      "end_line": 627,
       "code": "def clarify(s):\n    answer = interrupt({\"kind\": \"clarification\", \"question\": \"What is your budget in USD, including shipping?\", \"request\": s[\"request\"]})\n    if not isinstance(answer, dict) or not isinstance(answer.get(\"text\"), str) or not answer[\"text\"].strip():\n        raise ValueError(\"Clarification needs nonempty text.\")\n    text = answer[\"text\"].strip()[:1000]\n    return {\"request\": s[\"request\"] + \"\\nLater clarification: \" + text,\n            \"clarification_count\": s[\"clarification_count\"] + 1,\n            **event(\"clarify\", \"User supplied budget clarification\", \"human\")}",
       "kind": "function",
       "reads": [
@@ -355,8 +355,8 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         }
       ],
@@ -364,8 +364,8 @@
         {
           "name": "Next edge",
           "file": "shopping_assistant.py",
-          "line": 694,
-          "end_line": 694,
+          "line": 777,
+          "end_line": 777,
           "code": "g.add_edge(\"clarify\", \"understand\")"
         }
       ]
@@ -373,8 +373,8 @@
     "plan_search": {
       "name": "plan_search",
       "file": "shopping_assistant.py",
-      "line": 558,
-      "end_line": 562,
+      "line": 629,
+      "end_line": 633,
       "code": "def plan_search(s):\n    p = SearchPlan.model_validate(brain_for(s[\"engine\"]).plan(s[\"effective_constraints\"]))\n    if p.filters.model_dump() != s[\"effective_constraints\"] or p.sort_by != (s[\"effective_constraints\"].get(\"priority\") or \"balanced\"):\n        raise AssistantError(\"The model changed a constraint in its search plan. Retry with a clearer request.\")\n    return {\"plan\": p.model_dump(), **event(\"plan_search\", \"Created validated search parameters and comparison steps\", \"llm\" if s[\"engine\"] == \"gemini\" else \"sample_rules\")}",
       "kind": "function",
       "reads": [
@@ -389,22 +389,22 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         },
         {
           "name": "GeminiBrain.plan",
           "file": "shopping_assistant.py",
-          "line": 182,
-          "end_line": 193,
+          "line": 183,
+          "end_line": 194,
           "code": "def plan(self, constraints):\n    strategy = self.call(SearchStrategy,\n        \"Write a concise search query and two to five steps for this CSV comparison. \"\n        \"Use the exact requested product name when one is supplied. Steps describe matching, \"\n        \"stock and condition checks, delivered-cost comparison, and the requested ranking. \"\n        \"Do not propose new constraints or relax supplied constraints. Python binds the exact \"\n        \"validated filters, ranking, and a three-result limit to this strategy.\",\n        {\"effective_constraints\": constraints})\n    # Never ask a model to retype user constraints. In particular, invented\n    # form factors or features for unfamiliar model names cannot change a search.\n    return SearchPlan(**strategy, filters=Constraints.model_validate(constraints),\n        sort_by=constraints.get(\"priority\") or \"balanced\", limit=3).model_dump()"
         },
         {
           "name": "SampleBrain.plan",
           "file": "shopping_assistant.py",
-          "line": 287,
-          "end_line": 292,
+          "line": 293,
+          "end_line": 298,
           "code": "def plan(self, constraints):\n    return SearchPlan(query=constraints.get(\"exact_model\") or \"wireless headphones\",\n        steps=[\"Match the requested model and features in headphones.csv.\",\n               \"Filter stock, condition, budget, and unknown delivered costs.\",\n               \"Group equivalent offers and rank the best delivered totals.\"],\n        filters=Constraints(**constraints), sort_by=constraints.get(\"priority\") or \"balanced\", limit=3).model_dump()"
         }
       ],
@@ -412,8 +412,8 @@
         {
           "name": "Next edge",
           "file": "shopping_assistant.py",
-          "line": 695,
-          "end_line": 695,
+          "line": 778,
+          "end_line": 778,
           "code": "g.add_edge(\"plan_search\", \"search_catalog\")"
         }
       ]
@@ -421,9 +421,9 @@
     "search_catalog": {
       "name": "search",
       "file": "shopping_assistant.py",
-      "line": 564,
-      "end_line": 570,
-      "code": "def search(s):\n    offers = search_catalog(s[\"plan\"], catalog_path)\n    brand = s[\"plan\"].get(\"filters\", {}).get(\"brand\")\n    msg = f\"Read headphones.csv: {len(offers)} candidate offers\"\n    if brand:\n        msg += f\" (brand filter '{brand}' applied or relaxed to avoid empty results)\"\n    return {\"offers\": offers, **event(\"search_catalog\", msg, \"tool\")}",
+      "line": 635,
+      "end_line": 653,
+      "code": "def search(s):\n    offers = search_catalog(s[\"plan\"], catalog_path)\n    brand = s[\"plan\"].get(\"filters\", {}).get(\"brand\")\n    catalog_brand_hits = [o for o in offers if brand and brand.lower() in (o.get(\"brand\") or \"\").lower()] if brand else offers\n    msg = f\"Read headphones.csv: {len(offers)} candidate offers\"\n    if brand:\n        msg += f\" (brand filter '{brand}' applied or relaxed to avoid empty results)\"\n    # Use Tavily for any brand that is not well-covered by the local catalog.\n    # This lets Scout search real products for brands outside the sample CSV.\n    web_offers = []\n    if brand and len(catalog_brand_hits) < 3:\n        web_offers = search_web_offers(s[\"plan\"])\n        if web_offers:\n            # Prefer web results for unknown brands; keep catalog as backup.\n            offers = web_offers + [o for o in offers if o not in catalog_brand_hits]\n            msg += f\"; Tavily web search added {len(web_offers)} live results for '{brand}'\"\n        else:\n            msg += \"; Tavily unavailable or returned no results (catalog fallback used)\"\n    return {\"offers\": offers, **event(\"search_catalog\", msg, \"tool\")}",
       "kind": "function",
       "reads": [
         "plan"
@@ -436,24 +436,31 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         },
         {
           "name": "search_catalog",
           "file": "shopping_assistant.py",
-          "line": 372,
-          "end_line": 395,
+          "line": 378,
+          "end_line": 401,
           "code": "def search_catalog(plan, path=ROOT / \"headphones.csv\"):\n    \"\"\"Real Python information-source tool. Executes the validated plan parameters.\n\n    Brand is applied as a filter when present. If the brand filter would return\n    zero rows (unknown, misspelled, or overly strict brand), the filter is\n    skipped so the user still receives results. This avoids silent empty results\n    regardless of the brand name supplied.\n    \"\"\"\n    p = SearchPlan.model_validate(plan)\n    rows = read_catalog(path)\n    exact = p.filters.exact_model\n    if exact:\n        wanted = re.sub(r\"[^a-z0-9]\", \"\", exact.lower())\n        rows = [r for r in rows if wanted in {\n            re.sub(r\"[^a-z0-9]\", \"\", r[k].lower()) for k in [\"product_name\", \"model\", \"product_id\"]}]\n    brand = p.filters.brand\n    if brand:\n        brand_norm = re.sub(r\"[^a-z0-9]\", \"\", brand.lower())\n        filtered = [r for r in rows if brand_norm in re.sub(r\"[^a-z0-9]\", \"\", r[\"brand\"].lower())]\n        # Reliability check: never silently return nothing just because of brand.\n        if filtered:\n            rows = filtered\n        # else: fall through with unfiltered rows so results are always given\n    return rows"
+        },
+        {
+          "name": "search_web_offers",
+          "file": "shopping_assistant.py",
+          "line": 404,
+          "end_line": 466,
+          "code": "def search_web_offers(plan, api_key=None):\n    \"\"\"Search the open web via Tavily for any brand not limited to the local catalog.\n\n    Returns synthetic offer rows compatible with compare_offers. Used as a fallback\n    or enrichment when the requested brand is unknown or the catalog returns no\n    brand-specific results. Results are always labeled as web-sourced.\n    \"\"\"\n    key = api_key or os.getenv(\"TAVILY_API_KEY\")\n    if not key:\n        return []\n    try:\n        client = TavilyClient(api_key=key)\n    except Exception:\n        return []\n    p = SearchPlan.model_validate(plan)\n    c = p.filters\n    query_parts = []\n    if c.brand:\n        query_parts.append(c.brand)\n    if c.exact_model:\n        query_parts.append(c.exact_model)\n    if c.form_factor:\n        query_parts.append(c.form_factor)\n    query_parts.append(\"headphones\")\n    if c.noise_cancelling is True:\n        query_parts.append(\"noise cancelling ANC\")\n    if c.budget:\n        query_parts.append(f\"under ${int(c.budget)}\")\n    query = \" \".join(query_parts) or p.query\n    try:\n        resp = client.search(query=query, search_depth=\"basic\", max_results=8, include_answer=False)\n        results = resp.get(\"results\") or []\n    except Exception:\n        return []\n    offers = []\n    for i, r in enumerate(results[:5]):\n        title = (r.get(\"title\") or \"Unknown product\")[:120]\n        url = r.get(\"url\") or \"\"\n        domain = url.split(\"/\")[2] if \"://\" in url else \"web\"\n        # Conservative synthetic offer; price is unknown so total_price stays None\n        # and it will land in the uncertain bucket rather than being ranked falsely.\n        offers.append({\n            \"offer_id\": f\"WEB-{i+1:03d}\",\n            \"product_id\": f\"WEB-{i+1:03d}\",\n            \"brand\": c.brand or \"Web\",\n            \"product_name\": title,\n            \"model\": title.split()[-1] if title else \"Web\",\n            \"retailer\": domain,\n            \"price\": None,\n            \"shipping_cost\": None,\n            \"currency\": \"USD\",\n            \"condition\": c.condition if c.condition in {\"new\", \"refurbished\"} else \"new\",\n            \"in_stock\": True,\n            \"form_factor\": c.form_factor or \"over-ear\",\n            \"noise_cancelling\": bool(c.noise_cancelling),\n            \"battery_hours\": 20,\n            \"color\": \"unknown\",\n            \"total_price\": None,\n            \"source\": \"tavily\",\n            \"url\": url,\n            \"snippet\": (r.get(\"content\") or \"\")[:300],\n        })\n    return offers"
         }
       ],
       "routing": [
         {
           "name": "Next edge",
           "file": "shopping_assistant.py",
-          "line": 696,
-          "end_line": 696,
+          "line": 779,
+          "end_line": 779,
           "code": "g.add_edge(\"search_catalog\", \"compare_offers\")"
         }
       ]
@@ -461,8 +468,8 @@
     "compare_offers": {
       "name": "compare",
       "file": "shopping_assistant.py",
-      "line": 572,
-      "end_line": 582,
+      "line": 655,
+      "end_line": 665,
       "code": "def compare(s):\n    comparison = compare_offers(s[\"offers\"], s[\"plan\"])\n    kind = \"code\"\n    if comparison[\"shortlist\"]:\n        preferences = [m for m in s.get(\"selected_memories\", []) if m[\"applied\"]]\n        analysis = brain_for(s[\"engine\"]).compare(s[\"request\"], preferences, s[\"offers\"],\n            s[\"effective_constraints\"], comparison[\"shortlist\"])\n        comparison[\"analysis\"] = validate_comparison(analysis, comparison[\"shortlist\"])\n        kind = \"llm\" if s[\"engine\"] == \"gemini\" else \"sample_rules\"\n    return {\"comparison\": comparison, **event(\"compare_offers\", f\"{len(comparison['eligible'])} eligible, {len(comparison['excluded'])} excluded, {len(comparison['uncertain'])} uncertain; \"\n            + (f\"compared {len(comparison['shortlist'])} options with bullet points\" if comparison[\"shortlist\"] else \"no eligible comparison\"), kind)}",
       "kind": "function",
       "reads": [
@@ -481,36 +488,36 @@
         {
           "name": "compare_offers",
           "file": "shopping_assistant.py",
-          "line": 398,
-          "end_line": 441,
+          "line": 469,
+          "end_line": 512,
           "code": "def compare_offers(offers, plan):\n    p = SearchPlan.model_validate(plan)\n    c = p.filters.model_dump()\n    eligible, excluded, uncertain = [], [], []\n    for offer in offers:\n        row, reasons = dict(offer), []\n        if not row[\"in_stock\"]:\n            reasons.append(\"Out of stock\")\n        for key in [\"form_factor\", \"noise_cancelling\"]:\n            if c[key] is not None and row[key] != c[key]:\n                reasons.append(f\"Does not match {key.replace('_', ' ')}\")\n        if c[\"condition\"] not in {None, \"any\"} and row[\"condition\"] != c[\"condition\"]:\n            reasons.append(\"Does not match product condition\")\n        if c[\"min_battery_hours\"] is not None and row[\"battery_hours\"] < c[\"min_battery_hours\"]:\n            reasons.append(\"Battery life below minimum\")\n        if c[\"budget\"] is not None:\n            known_min = Decimal(row[\"total_price\"] or row[\"price\"])\n            if known_min > Decimal(str(c[\"budget\"])):\n                reasons.append(\"Above budget including known shipping\")\n        if reasons:\n            excluded.append({**row, \"reasons\": reasons})\n        elif row[\"total_price\"] is None:\n            uncertain.append({**row, \"reasons\": [\"Shipping unknown; delivered cost cannot be compared\"]})\n        else:\n            price = float(row[\"total_price\"])\n            # Transparent policy weights, not a learned quality or review score.\n            row[\"score\"] = round(.55 * (1 / (1 + price / 100)) + .25 * row[\"battery_hours\"] / 60 + .20 * int(row[\"noise_cancelling\"]), 4)\n            eligible.append(row)\n    def order(row):\n        price = Decimal(row[\"total_price\"])\n        if p.sort_by == \"price\":\n            return (price, row[\"offer_id\"])\n        if p.sort_by == \"battery\":\n            return (-row[\"battery_hours\"], price, row[\"offer_id\"])\n        if p.sort_by == \"noise_cancelling\":\n            return (-int(row[\"noise_cancelling\"]), price, row[\"offer_id\"])\n        return (-row[\"score\"], price, row[\"offer_id\"])\n    # First find the cheapest equivalent offer. Then compare different products.\n    cheapest = {}\n    for row in sorted(eligible, key=lambda r: (Decimal(r[\"total_price\"]), r[\"offer_id\"])):\n        cheapest.setdefault((row[\"product_id\"], row[\"condition\"]), row)\n    shortlist = sorted(cheapest.values(), key=order)[:p.limit]\n    return {\"eligible\": sorted(eligible, key=order), \"shortlist\": shortlist,\n            \"excluded\": excluded, \"uncertain\": uncertain}"
         },
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         },
         {
           "name": "validate_comparison",
           "file": "shopping_assistant.py",
-          "line": 444,
-          "end_line": 449,
+          "line": 515,
+          "end_line": 520,
           "code": "def validate_comparison(analysis, candidates):\n    analysis = ComparisonAnalysis.model_validate(analysis).model_dump()\n    ids = [o[\"offer_id\"] for o in analysis[\"offers\"]]\n    if len(ids) != len(set(ids)) or set(ids) != {o[\"offer_id\"] for o in candidates}:\n        raise AssistantError(\"The comparison did not cover exactly the validated shortlist. No action was prepared.\")\n    return analysis"
         },
         {
           "name": "GeminiBrain.compare",
           "file": "shopping_assistant.py",
-          "line": 195,
-          "end_line": 208,
+          "line": 196,
+          "end_line": 209,
           "code": "def compare(self, request, preferences, offers, constraints, candidates):\n    return self.call(ComparisonAnalysis,\n        \"Compare the eligible_shortlist against the user's request and approved preferences. \"\n        \"Return exactly one entry for every shortlisted offer_id, with two to four concise \"\n        \"bullet points explaining fit, relative strengths, and tradeoffs against the other options. \"\n        \"Include one to four overall comparison takeaways. search_results contains the real CSV \"\n        \"lookup output, but only eligible_shortlist IDs may appear in your comparison. Python has \"\n        \"already checked budget, stock, condition, features, and known delivered costs. \"\n        \"Current effective_constraints override remembered preferences. Use only supplied product \"\n        \"facts; do not infer comfort, sound quality, reviews, or real availability. Do not repeat \"\n        \"numeric prices: the UI displays the CSV totals. This node compares; it does not choose \"\n        \"the final product or approve a purchase.\",\n        {\"request\": request, \"preferences\": preferences, \"search_results\": offers,\n         \"effective_constraints\": constraints, \"eligible_shortlist\": candidates})"
         },
         {
           "name": "SampleBrain.compare",
           "file": "shopping_assistant.py",
-          "line": 294,
-          "end_line": 304,
+          "line": 300,
+          "end_line": 310,
           "code": "def compare(self, request, preferences, offers, constraints, candidates):\n    lowest = min(Decimal(o[\"total_price\"]) for o in candidates)\n    return ComparisonAnalysis(offers=[ComparedOffer(offer_id=o[\"offer_id\"], bullets=[\n        \"Lowest known delivered cost in this shortlist.\" if Decimal(o[\"total_price\"]) == lowest\n            else \"Costs more than the lowest-price option in this shortlist.\",\n        f\"{o['battery_hours']} hours of listed battery life; {o['form_factor']} fit and {o['condition']} condition.\",\n        \"Meets the active requirements, with stock and shipping confirmed in the sample CSV.\",\n    ]) for o in candidates], takeaways=[\n        \"All compared offers satisfy the active requirements and have known delivered totals.\",\n        f\"The shortlist follows the {constraints.get('priority') or 'balanced'} ranking policy; these are sample-rule comparisons.\",\n    ]).model_dump()"
         }
       ],
@@ -518,8 +525,8 @@
         {
           "name": "Conditional routing",
           "file": "shopping_assistant.py",
-          "line": 697,
-          "end_line": 697,
+          "line": 780,
+          "end_line": 780,
           "code": "g.add_conditional_edges(\"compare_offers\", lambda s: \"recommend\" if s[\"comparison\"][\"shortlist\"] else \"no_matches\", {\"recommend\": \"recommend\", \"no_matches\": \"no_matches\"})"
         }
       ]
@@ -527,8 +534,8 @@
     "recommend": {
       "name": "recommend",
       "file": "shopping_assistant.py",
-      "line": 584,
-      "end_line": 604,
+      "line": 667,
+      "end_line": 687,
       "code": "def recommend(s):\n    candidates = s[\"comparison\"][\"shortlist\"]\n    preferences = [m for m in s.get(\"selected_memories\", []) if m[\"applied\"]]\n    r = Recommendation.model_validate(brain_for(s[\"engine\"]).recommend(s[\"request\"], preferences,\n        s[\"comparison\"], s[\"effective_constraints\"])).model_dump()\n    offer = next((o for o in candidates if o[\"offer_id\"] == r[\"offer_id\"]), None)\n    if offer is None:\n        raise AssistantError(\"The model recommended an offer outside the validated shortlist. No action was prepared.\")\n    # Symbolic reliability check: recommended offer must still satisfy the hard constraints that produced the shortlist.\n    # This catches silent / incorrect recommendations even if the model or ranking drifts.\n    c = s[\"effective_constraints\"]\n    if c.get(\"form_factor\") and offer.get(\"form_factor\") != c[\"form_factor\"]:\n        raise AssistantError(\"Recommended offer violates form_factor constraint.\")\n    if c.get(\"noise_cancelling\") is not None and offer.get(\"noise_cancelling\") != c[\"noise_cancelling\"]:\n        raise AssistantError(\"Recommended offer violates noise_cancelling constraint.\")\n    if c.get(\"condition\") not in (None, \"any\") and offer.get(\"condition\") != c[\"condition\"]:\n        raise AssistantError(\"Recommended offer violates condition constraint.\")\n    if c.get(\"budget\") is not None and offer.get(\"total_price\") and float(offer[\"total_price\"]) > float(c[\"budget\"]):\n        raise AssistantError(\"Recommended offer exceeds budget.\")\n    return {\"recommendation\": r, \"proposed_action\": {\"kind\": \"simulated_purchase\", \"offer\": offer},\n            \"status\": \"WAITING_APPROVAL\", **event(\"recommend\", f\"Prepared recommendation for {offer['offer_id']} (constraint check passed)\", \"llm\" if s[\"engine\"] == \"gemini\" else \"sample_rules\")}",
       "kind": "function",
       "reads": [
@@ -548,22 +555,22 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         },
         {
           "name": "GeminiBrain.recommend",
           "file": "shopping_assistant.py",
-          "line": 210,
-          "end_line": 221,
+          "line": 211,
+          "end_line": 222,
           "code": "def recommend(self, request, preferences, comparison, constraints):\n    return self.call(Recommendation,\n        \"Use the preceding comparison, the user's request, approved preferences, and the candidate \"\n        \"facts to choose one final offer_id from candidates. Respect the effective constraints and \"\n        \"ranking priority; current requirements override remembered preferences. Write a brief \"\n        \"summary and an explanation consisting of one readable paragraph explaining why this \"\n        \"product wins over the named alternatives, including the main tradeoff. Use the comparison \"\n        \"as evidence and check it against candidate facts. Also provide concise reasons and tradeoffs. \"\n        \"Do not repeat numeric prices: the UI builds those from CSV. No claims about real reviews, \"\n        \"comfort testing, guarantees, current internet availability, or user approval.\",\n        {\"request\": request, \"preferences\": preferences, \"comparison\": comparison[\"analysis\"],\n         \"candidates\": comparison[\"shortlist\"], \"effective_constraints\": constraints})"
         },
         {
           "name": "SampleBrain.recommend",
           "file": "shopping_assistant.py",
-          "line": 306,
-          "end_line": 322,
+          "line": 312,
+          "end_line": 328,
           "code": "def recommend(self, request, preferences, comparison, constraints):\n    candidates = comparison[\"shortlist\"]\n    top = candidates[0]\n    alternatives = \", \".join(dict.fromkeys(o[\"product_name\"] for o in candidates[1:]))\n    advantage = {\"price\": \"the lowest known delivered cost\", \"battery\": \"the longest listed battery life\",\n        \"noise_cancelling\": \"the leading position under the noise-cancellation ranking\"}.get(\n            constraints.get(\"priority\"), \"the highest score under the transparent balanced policy\")\n    explanation = (f\"{top['product_name']} is the sample engine's final choice because it has {advantage} \"\n        \"while meeting the active requirements. \")\n    explanation += (f\"Compared with {alternatives}, it ranks first under the selected policy. \" if alternatives\n                    else \"It is the only product and condition combination in the validated shortlist. \")\n    explanation += \"The comparison confirms known shipping and stock; real-world sound quality and tax are outside this sample catalog.\"\n    return {\"offer_id\": top[\"offer_id\"],\n        \"summary\": f\"{top['product_name']} is the strongest match under the selected comparison rules.\",\n        \"explanation\": explanation,\n        \"reasons\": [\"Meets the active constraints.\", \"Has a known item-and-shipping total.\"],\n        \"tradeoffs\": [\"Sample catalog only; tax and real availability are not included.\"]}"
         }
       ],
@@ -571,8 +578,8 @@
         {
           "name": "Next edge",
           "file": "shopping_assistant.py",
-          "line": 698,
-          "end_line": 698,
+          "line": 781,
+          "end_line": 781,
           "code": "g.add_edge(\"recommend\", \"approve_purchase\")"
         }
       ]
@@ -580,8 +587,8 @@
     "approve_purchase": {
       "name": "approve_purchase",
       "file": "shopping_assistant.py",
-      "line": 606,
-      "end_line": 610,
+      "line": 689,
+      "end_line": 693,
       "code": "def approve_purchase(s):\n    decision = interrupt({\"kind\": \"purchase_approval\", \"question\": \"Confirm this simulated purchase? No real order or payment will occur.\", \"offer\": s[\"proposed_action\"][\"offer\"]})\n    if type(decision) is not bool:\n        raise ValueError(\"Approval must be an explicit boolean.\")\n    return {\"approved\": decision, **event(\"approve_purchase\", f\"User {'approved' if decision else 'rejected'} the simulated purchase\", \"human\")}",
       "kind": "function",
       "reads": [
@@ -595,8 +602,8 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         }
       ],
@@ -604,8 +611,8 @@
         {
           "name": "Conditional routing",
           "file": "shopping_assistant.py",
-          "line": 699,
-          "end_line": 699,
+          "line": 782,
+          "end_line": 782,
           "code": "g.add_conditional_edges(\"approve_purchase\", lambda s: s[\"approved\"], {True: \"confirm_purchase\", False: \"cancel_purchase\"})"
         }
       ]
@@ -613,8 +620,8 @@
     "confirm_purchase": {
       "name": "confirm_purchase",
       "file": "shopping_assistant.py",
-      "line": 612,
-      "end_line": 616,
+      "line": 695,
+      "end_line": 699,
       "code": "def confirm_purchase(s):\n    if s.get(\"approved\") is not True:\n        raise ValueError(\"Approval is required.\")\n    return {\"confirmed\": True, \"status\": \"SIMULATED_CONFIRMED\", \"response\": \"Simulated purchase confirmed. No real order or payment was made.\",\n            **event(\"confirm_purchase\", \"Confirmed simulation after approval; no external side effect\", \"simulation\")}",
       "kind": "function",
       "reads": [
@@ -630,8 +637,8 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         }
       ],
@@ -640,8 +647,8 @@
     "cancel_purchase": {
       "name": "cancel_purchase",
       "file": "shopping_assistant.py",
-      "line": 618,
-      "end_line": 620,
+      "line": 701,
+      "end_line": 703,
       "code": "def cancel_purchase(s):\n    return {\"confirmed\": False, \"status\": \"CANCELLED\", \"response\": \"Purchase cancelled. Nothing was ordered or charged.\",\n            **event(\"cancel_purchase\", \"Cancelled without confirming a purchase\")}",
       "kind": "function",
       "reads": [],
@@ -655,8 +662,8 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         }
       ],
@@ -665,8 +672,8 @@
     "no_matches": {
       "name": "no_matches",
       "file": "shopping_assistant.py",
-      "line": 622,
-      "end_line": 624,
+      "line": 705,
+      "end_line": 707,
       "code": "def no_matches(s):\n    return {\"status\": \"NO_MATCHES\", \"response\": \"No offer meets all constraints with a known delivered cost. Review the exclusions or start a new search with revised requirements.\",\n            **event(\"no_matches\", \"Stopped without relaxing constraints\")}",
       "kind": "function",
       "reads": [],
@@ -679,8 +686,8 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         }
       ],
@@ -689,8 +696,8 @@
     "unsupported": {
       "name": "unsupported",
       "file": "shopping_assistant.py",
-      "line": 626,
-      "end_line": 627,
+      "line": 709,
+      "end_line": 710,
       "code": "def unsupported(s):\n    return {\"status\": \"UNSUPPORTED\", \"response\": \"This sample catalog covers wireless headphones. Try a headphone request.\", **event(\"unsupported\", \"Unsupported category; no tool or action executed\")}",
       "kind": "function",
       "reads": [],
@@ -703,8 +710,8 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         }
       ],
@@ -713,8 +720,8 @@
     "insufficient": {
       "name": "insufficient",
       "file": "shopping_assistant.py",
-      "line": 629,
-      "end_line": 630,
+      "line": 712,
+      "end_line": 713,
       "code": "def insufficient(s):\n    return {\"status\": \"NEEDS_INFORMATION\", \"response\": \"A positive USD budget is required. Start a new search with a budget.\", **event(\"insufficient\", \"Stopped after two clarification attempts\")}",
       "kind": "function",
       "reads": [],
@@ -727,8 +734,8 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         }
       ],
@@ -737,8 +744,8 @@
     "form_memory": {
       "name": "form_memory",
       "file": "shopping_assistant.py",
-      "line": 632,
-      "end_line": 643,
+      "line": 715,
+      "end_line": 726,
       "code": "def form_memory(s):\n    # Deterministic guards precede semantic model judgment.\n    text = s[\"request\"].lower()\n    if any(w in text for w in [\"password\", \"credit card\", \"medical\", \"roommate\", \"api key\"]):\n        p = MemoryProposal(decision=\"HUMAN_REVIEW\", reason=\"Sensitive or third-party information is outside this preference store.\").model_dump()\n    elif any(w in text for w in [\"this purchase\", \"this week\", \"right now\", \"error 503\", \"today only\"]):\n        p = MemoryProposal(decision=\"TEMPORARY\", reason=\"This is temporary context, not a general preference.\").model_dump()\n    else:\n        p = validate_memory(brain_for(s[\"engine\"]).form_memory(s[\"request\"]))\n    old = [r for r in records(store, s[\"user_id\"]) if r[\"key\"] == p.get(\"key\")]\n    return {\"proposal\": p, \"previous_memories\": old, \"status\": \"MEMORY_PROPOSED\",\n            **event(\"form_memory\", f\"Memory policy: {p['decision']}\", \"memory_proposal\")}",
       "kind": "function",
       "reads": [
@@ -756,43 +763,43 @@
         {
           "name": "MemoryProposal",
           "file": "shopping_assistant.py",
-          "line": 98,
-          "end_line": 106,
+          "line": 99,
+          "end_line": 107,
           "code": "class MemoryProposal(Schema):\n    decision: Literal[\"STORE\", \"TEMPORARY\", \"HUMAN_REVIEW\"]\n    key: MemoryKey | None = None\n    value: str | None = Field(default=None, max_length=60)\n    memory_type: Literal[\"semantic\", \"procedural\"] = \"semantic\"\n    text: str = Field(default=\"\", max_length=300)\n    scope: Literal[\"headphones\", \"shopping\"] = \"headphones\"\n    importance: float = Field(default=.8, ge=0, le=1)\n    reason: str = Field(max_length=400)"
         },
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         },
         {
           "name": "records",
           "file": "shopping_assistant.py",
-          "line": 488,
-          "end_line": 490,
+          "line": 559,
+          "end_line": 561,
           "code": "def records(store, user_id, history=False):\n    data = [{\"memory_id\": item.key, **item.value} for item in store.search(namespace(user_id), limit=1000)]\n    return sorted([r for r in data if history or r[\"status\"] == \"active\"], key=lambda r: r[\"observed_at\"])"
         },
         {
           "name": "validate_memory",
           "file": "shopping_assistant.py",
-          "line": 109,
-          "end_line": 128,
+          "line": 110,
+          "end_line": 129,
           "code": "def validate_memory(p):\n    p = MemoryProposal.model_validate(p)\n    if p.decision != \"STORE\":\n        return p.model_dump()\n    allowed = {\n        \"form_factor\": {\"over-ear\", \"on-ear\", \"in-ear\"},\n        \"condition\": {\"new\", \"refurbished\", \"any\"},\n        \"noise_cancelling\": {\"true\", \"false\"},\n        \"priority\": {\"balanced\", \"price\", \"battery\", \"noise_cancelling\"},\n    }\n    if not p.key or p.value is None:\n        raise ValueError(\"A memory must have a supported key and value.\")\n    if p.key == \"min_battery_hours\":\n        if not p.value.isdigit() or not 0 <= int(p.value) <= 100:\n            raise ValueError(\"Invalid battery preference.\")\n    elif p.value not in allowed[p.key]:\n        raise ValueError(\"Invalid preference value.\")\n    # Store only canonical, bounded content. Arbitrary source text is not a policy.\n    p.text = f\"{'Headphones' if p.scope == 'headphones' else 'Shopping'}: {p.key.replace('_', ' ')} = {p.value}.\"\n    return p.model_dump()"
         },
         {
           "name": "GeminiBrain.form_memory",
           "file": "shopping_assistant.py",
-          "line": 223,
-          "end_line": 232,
+          "line": 224,
+          "end_line": 233,
           "code": "def form_memory(self, statement):\n    return self.call(MemoryProposal,\n        \"Propose one explicit reusable preference. Supported keys are form_factor, condition, \"\n        \"noise_cancelling, min_battery_hours, priority. Canonical values are those in Constraints; \"\n        \"booleans as 'true'/'false', numbers as strings. Refurbished acceptable means condition=any. \"\n        \"Use shopping scope for general condition preference, headphones for fit/features. \"\n        \"One-purchase or this-week exceptions, current budgets, outages and errors are TEMPORARY. \"\n        \"Sensitive information, third-party facts, episodes without a supported key, and ambiguity \"\n        \"require HUMAN_REVIEW; do not suggest storing sensitive content. STORE is only a proposal.\",\n        {\"statement\": statement})"
         },
         {
           "name": "SampleBrain.form_memory",
           "file": "shopping_assistant.py",
-          "line": 324,
-          "end_line": 337,
+          "line": 330,
+          "end_line": 343,
           "code": "def form_memory(self, statement):\n    t = statement.lower()\n    base = {\"reason\": \"An explicit reusable preference can help later searches.\"}\n    if any(x in t for x in [\"this purchase\", \"this week\", \"right now\", \"503\", \"budget\", \"today\"]):\n        return MemoryProposal(decision=\"TEMPORARY\", reason=\"This is temporary context for the current request.\").model_dump()\n    if any(x in t for x in [\"password\", \"medical\", \"roommate\", \"credit card\", \"address\"]):\n        return MemoryProposal(decision=\"HUMAN_REVIEW\", reason=\"Sensitive or third-party information is outside the preference policy.\").model_dump()\n    c = self.understand(statement)\n    for key in [\"condition\", \"form_factor\", \"noise_cancelling\", \"priority\"]:\n        if c.get(key) is not None:\n            value = str(c[key]).lower() if type(c[key]) is bool else c[key]\n            return MemoryProposal(decision=\"STORE\", key=key, value=value,\n                scope=\"shopping\" if key == \"condition\" else \"headphones\", **base).model_dump()\n    return MemoryProposal(decision=\"HUMAN_REVIEW\", reason=\"State one explicit fit, condition, feature, or ranking preference.\").model_dump()"
         }
       ],
@@ -800,8 +807,8 @@
         {
           "name": "Conditional routing",
           "file": "shopping_assistant.py",
-          "line": 700,
-          "end_line": 700,
+          "line": 783,
+          "end_line": 783,
           "code": "g.add_conditional_edges(\"form_memory\", lambda s: s[\"proposal\"][\"decision\"] == \"STORE\", {True: \"approve_memory\", False: \"finish_memory\"})"
         }
       ]
@@ -809,8 +816,8 @@
     "approve_memory": {
       "name": "approve_memory",
       "file": "shopping_assistant.py",
-      "line": 645,
-      "end_line": 650,
+      "line": 728,
+      "end_line": 733,
       "code": "def approve_memory(s):\n    answer = interrupt({\"kind\": \"memory_approval\", \"question\": \"Save exactly this preference for later threads?\",\n                        \"proposal\": s[\"proposal\"], \"replaces\": s[\"previous_memories\"]})\n    if type(answer) is not bool:\n        raise ValueError(\"Memory approval must be an explicit boolean.\")\n    return {\"approved\": answer, **event(\"approve_memory\", f\"User {'approved' if answer else 'rejected'} the memory write\", \"human\")}",
       "kind": "function",
       "reads": [
@@ -825,8 +832,8 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         }
       ],
@@ -834,8 +841,8 @@
         {
           "name": "Conditional routing",
           "file": "shopping_assistant.py",
-          "line": 701,
-          "end_line": 701,
+          "line": 784,
+          "end_line": 784,
           "code": "g.add_conditional_edges(\"approve_memory\", lambda s: s[\"approved\"], {True: \"save_memory\", False: \"finish_memory\"})"
         }
       ]
@@ -843,8 +850,8 @@
     "save_memory": {
       "name": "save_memory",
       "file": "shopping_assistant.py",
-      "line": 652,
-      "end_line": 672,
+      "line": 735,
+      "end_line": 755,
       "code": "def save_memory(s, config):\n    if s.get(\"approved\") is not True:\n        raise ValueError(\"Memory write requires explicit approval.\")\n    p = validate_memory(s[\"proposal\"])\n    if p[\"decision\"] != \"STORE\":\n        raise ValueError(\"Only STORE proposals can be written.\")\n    memory_id = \"memory-\" + config[\"configurable\"][\"thread_id\"]\n    if store.get(namespace(s[\"user_id\"]), memory_id):\n        return {\"memory_id\": memory_id, \"status\": \"MEMORY_SAVED\"}\n    old = [r for r in records(store, s[\"user_id\"]) if r[\"key\"] == p[\"key\"] and r[\"scope\"] == p[\"scope\"]]\n    duplicate = next((r for r in old if r[\"value\"] == p[\"value\"]), None)\n    if duplicate:\n        return {\"memory_id\": duplicate[\"memory_id\"], \"status\": \"MEMORY_UNCHANGED\", \"response\": \"That approved preference is already active.\", **event(\"save_memory\", \"Kept the existing identical record\", \"memory_write\")}\n    record = {**{k: p[k] for k in [\"key\", \"value\", \"memory_type\", \"text\", \"scope\", \"importance\"]},\n              \"observed_at\": now(), \"approved_at\": now(), \"source_thread\": config[\"configurable\"][\"thread_id\"],\n              \"status\": \"active\", \"superseded_by\": None}\n    store.put(namespace(s[\"user_id\"]), memory_id, record)\n    for row in old:\n        store.put(namespace(s[\"user_id\"]), row[\"memory_id\"], {k: v for k, v in {**row, \"status\": \"superseded\", \"superseded_by\": memory_id}.items() if k != \"memory_id\"})\n    return {\"memory_id\": memory_id, \"status\": \"MEMORY_SAVED\", \"response\": \"Preference saved. A new thread for this user can retrieve it.\",\n            **event(\"save_memory\", f\"Saved {memory_id}; superseded {len(old)} earlier record(s)\", \"memory_write\")}",
       "kind": "function",
       "reads": [
@@ -862,36 +869,36 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         },
         {
           "name": "namespace",
           "file": "shopping_assistant.py",
-          "line": 484,
-          "end_line": 485,
+          "line": 555,
+          "end_line": 556,
           "code": "def namespace(user_id):\n    return (\"users\", user_id, \"shopping\")"
         },
         {
           "name": "now",
           "file": "shopping_assistant.py",
-          "line": 34,
-          "end_line": 35,
+          "line": 35,
+          "end_line": 36,
           "code": "def now():\n    return datetime.now(timezone.utc).isoformat(timespec=\"seconds\")"
         },
         {
           "name": "records",
           "file": "shopping_assistant.py",
-          "line": 488,
-          "end_line": 490,
+          "line": 559,
+          "end_line": 561,
           "code": "def records(store, user_id, history=False):\n    data = [{\"memory_id\": item.key, **item.value} for item in store.search(namespace(user_id), limit=1000)]\n    return sorted([r for r in data if history or r[\"status\"] == \"active\"], key=lambda r: r[\"observed_at\"])"
         },
         {
           "name": "validate_memory",
           "file": "shopping_assistant.py",
-          "line": 109,
-          "end_line": 128,
+          "line": 110,
+          "end_line": 129,
           "code": "def validate_memory(p):\n    p = MemoryProposal.model_validate(p)\n    if p.decision != \"STORE\":\n        return p.model_dump()\n    allowed = {\n        \"form_factor\": {\"over-ear\", \"on-ear\", \"in-ear\"},\n        \"condition\": {\"new\", \"refurbished\", \"any\"},\n        \"noise_cancelling\": {\"true\", \"false\"},\n        \"priority\": {\"balanced\", \"price\", \"battery\", \"noise_cancelling\"},\n    }\n    if not p.key or p.value is None:\n        raise ValueError(\"A memory must have a supported key and value.\")\n    if p.key == \"min_battery_hours\":\n        if not p.value.isdigit() or not 0 <= int(p.value) <= 100:\n            raise ValueError(\"Invalid battery preference.\")\n    elif p.value not in allowed[p.key]:\n        raise ValueError(\"Invalid preference value.\")\n    # Store only canonical, bounded content. Arbitrary source text is not a policy.\n    p.text = f\"{'Headphones' if p.scope == 'headphones' else 'Shopping'}: {p.key.replace('_', ' ')} = {p.value}.\"\n    return p.model_dump()"
         }
       ],
@@ -900,8 +907,8 @@
     "finish_memory": {
       "name": "finish_memory",
       "file": "shopping_assistant.py",
-      "line": 674,
-      "end_line": 679,
+      "line": 757,
+      "end_line": 762,
       "code": "def finish_memory(s):\n    decision = s[\"proposal\"][\"decision\"]\n    rejected = decision == \"STORE\"\n    return {\"status\": \"MEMORY_REJECTED\" if rejected else \"NOT_STORED\" if decision == \"TEMPORARY\" else \"REVIEW_REQUIRED\",\n            \"response\": \"No memory written. \" + (\"You rejected the proposal.\" if rejected else s[\"proposal\"][\"reason\"]),\n            **event(\"finish_memory\", \"No reusable memory written\")}",
       "kind": "function",
       "reads": [
@@ -916,8 +923,8 @@
         {
           "name": "event",
           "file": "shopping_assistant.py",
-          "line": 480,
-          "end_line": 481,
+          "line": 551,
+          "end_line": 552,
           "code": "def event(node, detail, kind=\"step\"):\n    return {\"audit_log\": [{\"node\": node, \"detail\": detail, \"kind\": kind, \"at\": now()}]}"
         }
       ],
@@ -926,8 +933,8 @@
     "__end__": {
       "name": "__end__",
       "file": "shopping_assistant.py",
-      "line": 702,
-      "end_line": 703,
+      "line": 785,
+      "end_line": 786,
       "code": "for name in [\"confirm_purchase\", \"cancel_purchase\", \"no_matches\", \"unsupported\", \"insufficient\", \"save_memory\", \"finish_memory\"]:\n    g.add_edge(name, END)",
       "kind": "builtin",
       "reads": [],
@@ -938,15 +945,15 @@
   "construction": {
     "name": "build_graph",
     "file": "shopping_assistant.py",
-    "line": 681,
-    "end_line": 704,
+    "line": 764,
+    "end_line": 787,
     "code": "nodes = {\"intake\": intake, \"understand\": understand, \"retrieve_memory\": retrieve_memory,\n    \"clarify\": clarify, \"plan_search\": plan_search, \"search_catalog\": search,\n    \"compare_offers\": compare, \"recommend\": recommend, \"approve_purchase\": approve_purchase,\n    \"confirm_purchase\": confirm_purchase, \"cancel_purchase\": cancel_purchase, \"no_matches\": no_matches,\n    \"unsupported\": unsupported, \"insufficient\": insufficient, \"form_memory\": form_memory,\n    \"approve_memory\": approve_memory, \"save_memory\": save_memory, \"finish_memory\": finish_memory}\ng = StateGraph(ShoppingState)\nfor name, fn in nodes.items():\n    g.add_node(name, fn)\ng.add_edge(START, \"intake\")\ng.add_conditional_edges(\"intake\", lambda s: s[\"mode\"], {\"shop\": \"understand\", \"remember\": \"form_memory\"})\ng.add_edge(\"understand\", \"retrieve_memory\")\ng.add_conditional_edges(\"retrieve_memory\", ready, {n: n for n in [\"unsupported\", \"clarify\", \"insufficient\", \"plan_search\"]})\ng.add_edge(\"clarify\", \"understand\")\ng.add_edge(\"plan_search\", \"search_catalog\")\ng.add_edge(\"search_catalog\", \"compare_offers\")\ng.add_conditional_edges(\"compare_offers\", lambda s: \"recommend\" if s[\"comparison\"][\"shortlist\"] else \"no_matches\", {\"recommend\": \"recommend\", \"no_matches\": \"no_matches\"})\ng.add_edge(\"recommend\", \"approve_purchase\")\ng.add_conditional_edges(\"approve_purchase\", lambda s: s[\"approved\"], {True: \"confirm_purchase\", False: \"cancel_purchase\"})\ng.add_conditional_edges(\"form_memory\", lambda s: s[\"proposal\"][\"decision\"] == \"STORE\", {True: \"approve_memory\", False: \"finish_memory\"})\ng.add_conditional_edges(\"approve_memory\", lambda s: s[\"approved\"], {True: \"save_memory\", False: \"finish_memory\"})\nfor name in [\"confirm_purchase\", \"cancel_purchase\", \"no_matches\", \"unsupported\", \"insufficient\", \"save_memory\", \"finish_memory\"]:\n    g.add_edge(name, END)\nreturn g.compile(checkpointer=InMemorySaver(), store=store)"
   },
   "state_schema": {
     "name": "ShoppingState",
     "file": "shopping_assistant.py",
-    "line": 453,
-    "end_line": 477,
+    "line": 524,
+    "end_line": 548,
     "code": "class ShoppingState(TypedDict, total=False):\n    user_id: str\n    mode: str\n    engine: str\n    model_id: str\n    request: str\n    use_memory: bool\n    constraints: dict\n    effective_constraints: dict\n    selected_memories: list[dict]\n    ranked_memories: list[dict]\n    plan: dict\n    offers: list[dict]\n    comparison: dict\n    recommendation: dict\n    proposed_action: dict\n    proposal: dict\n    previous_memories: list[dict]\n    approved: bool\n    confirmed: bool\n    memory_id: str\n    status: str\n    response: str\n    clarification_count: int\n    audit_log: Annotated[list[dict], operator.add]"
   }
 }

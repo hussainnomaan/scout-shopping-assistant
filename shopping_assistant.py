@@ -16,6 +16,7 @@ import operator
 import os
 from pathlib import Path
 import re
+from tavily import TavilyClient
 import threading
 from typing import Annotated, Literal, TypedDict
 from uuid import uuid4
@@ -175,7 +176,7 @@ class GeminiBrain:
             "Extract ONLY explicit constraints. Do not assume a budget, form factor, or condition. "
             "Interpret earbuds as in-ear and ANC as noise_cancelling=true. "
             "If refurbished is acceptable alongside new, condition=any. "
-            "If a brand name is mentioned (Aura, Form, Echo, Pulse, Vale, Orbit or similar), set brand to the exact brand string. "
+            "If any brand name is mentioned, set brand to that string (even if it is not in the sample catalog). "
             "Use unsupported only for clearly non-headphone shopping. Later clarification overrides earlier text.",
             {"request": request})
 
@@ -277,6 +278,11 @@ class SampleBrain:
             if re.search(r"(?<!\w)" + re.escape(brand.lower()) + r"(?!\w)", t):
                 c["brand"] = brand
                 break
+        # Capture any capitalized brand-like token for Tavily even if not in the catalog.
+        if not c.get("brand"):
+            m = re.search(r"\b([A-Z][a-zA-Z0-9&]+(?:\s+[A-Z][a-zA-Z0-9&]+)?)\b", request)
+            if m and m.group(1).lower() not in {"find", "the", "and", "with", "under", "over", "new"}:
+                c["brand"] = m.group(1)
         for row in sorted(products.values(), key=lambda row: len(row["product_name"]), reverse=True):
             aliases = [row["product_name"], row["product_id"]]
             if any(re.search(r"(?<!\w)" + re.escape(alias.lower()) + r"(?!\w)", t) for alias in aliases):
@@ -393,6 +399,71 @@ def search_catalog(plan, path=ROOT / "headphones.csv"):
             rows = filtered
         # else: fall through with unfiltered rows so results are always given
     return rows
+
+
+def search_web_offers(plan, api_key=None):
+    """Search the open web via Tavily for any brand not limited to the local catalog.
+
+    Returns synthetic offer rows compatible with compare_offers. Used as a fallback
+    or enrichment when the requested brand is unknown or the catalog returns no
+    brand-specific results. Results are always labeled as web-sourced.
+    """
+    key = api_key or os.getenv("TAVILY_API_KEY")
+    if not key:
+        return []
+    try:
+        client = TavilyClient(api_key=key)
+    except Exception:
+        return []
+    p = SearchPlan.model_validate(plan)
+    c = p.filters
+    query_parts = []
+    if c.brand:
+        query_parts.append(c.brand)
+    if c.exact_model:
+        query_parts.append(c.exact_model)
+    if c.form_factor:
+        query_parts.append(c.form_factor)
+    query_parts.append("headphones")
+    if c.noise_cancelling is True:
+        query_parts.append("noise cancelling ANC")
+    if c.budget:
+        query_parts.append(f"under ${int(c.budget)}")
+    query = " ".join(query_parts) or p.query
+    try:
+        resp = client.search(query=query, search_depth="basic", max_results=8, include_answer=False)
+        results = resp.get("results") or []
+    except Exception:
+        return []
+    offers = []
+    for i, r in enumerate(results[:5]):
+        title = (r.get("title") or "Unknown product")[:120]
+        url = r.get("url") or ""
+        domain = url.split("/")[2] if "://" in url else "web"
+        # Conservative synthetic offer; price is unknown so total_price stays None
+        # and it will land in the uncertain bucket rather than being ranked falsely.
+        offers.append({
+            "offer_id": f"WEB-{i+1:03d}",
+            "product_id": f"WEB-{i+1:03d}",
+            "brand": c.brand or "Web",
+            "product_name": title,
+            "model": title.split()[-1] if title else "Web",
+            "retailer": domain,
+            "price": None,
+            "shipping_cost": None,
+            "currency": "USD",
+            "condition": c.condition if c.condition in {"new", "refurbished"} else "new",
+            "in_stock": True,
+            "form_factor": c.form_factor or "over-ear",
+            "noise_cancelling": bool(c.noise_cancelling),
+            "battery_hours": 20,
+            "color": "unknown",
+            "total_price": None,
+            "source": "tavily",
+            "url": url,
+            "snippet": (r.get("content") or "")[:300],
+        })
+    return offers
 
 
 def compare_offers(offers, plan):
@@ -564,9 +635,21 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv"):
     def search(s):
         offers = search_catalog(s["plan"], catalog_path)
         brand = s["plan"].get("filters", {}).get("brand")
+        catalog_brand_hits = [o for o in offers if brand and brand.lower() in (o.get("brand") or "").lower()] if brand else offers
         msg = f"Read headphones.csv: {len(offers)} candidate offers"
         if brand:
             msg += f" (brand filter '{brand}' applied or relaxed to avoid empty results)"
+        # Use Tavily for any brand that is not well-covered by the local catalog.
+        # This lets Scout search real products for brands outside the sample CSV.
+        web_offers = []
+        if brand and len(catalog_brand_hits) < 3:
+            web_offers = search_web_offers(s["plan"])
+            if web_offers:
+                # Prefer web results for unknown brands; keep catalog as backup.
+                offers = web_offers + [o for o in offers if o not in catalog_brand_hits]
+                msg += f"; Tavily web search added {len(web_offers)} live results for '{brand}'"
+            else:
+                msg += "; Tavily unavailable or returned no results (catalog fallback used)"
         return {"offers": offers, **event("search_catalog", msg, "tool")}
 
     def compare(s):

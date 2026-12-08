@@ -36,6 +36,10 @@ python webapp.py --prompt-key
 
 An existing `GOOGLE_API_KEY` environment variable is also supported. Do not include its value in source or submission files. Server restart clears the connection unless that environment variable is present.
 
+## Tavily web search (any brand)
+
+Set `TAVILY_API_KEY` in the environment to let Scout search real products for brands that are not in the sample catalog. When a brand is requested and the local CSV has fewer than three matching offers, Scout calls Tavily and merges the live results. Web-sourced offers are clearly labeled and appear with unknown delivered cost so they do not silently win a price comparison. Without the key, Scout falls back to the catalog only.
+
 The header's **Sample engine · no LLM** option runs the same graph using deliberately limited local rules. Select it explicitly for practice without a key. Gemini errors never silently switch engines. The live engine may return quota, timeout, schema-validation, or model-availability errors; the frontend reports them without approving or completing an action.
 
 ## Shopping and approval
