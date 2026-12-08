@@ -52,6 +52,7 @@ class Constraints(Schema):
     noise_cancelling: bool | None = None
     min_battery_hours: int | None = Field(default=None, ge=0, le=100)
     exact_model: str | None = Field(default=None, max_length=80)
+    brand: str | None = Field(default=None, max_length=40)
     priority: Literal["balanced", "price", "battery", "noise_cancelling"] | None = None
     use_case: str = Field(default="", max_length=200)
 
@@ -174,6 +175,7 @@ class GeminiBrain:
             "Extract ONLY explicit constraints. Do not assume a budget, form factor, or condition. "
             "Interpret earbuds as in-ear and ANC as noise_cancelling=true. "
             "If refurbished is acceptable alongside new, condition=any. "
+            "If a brand name is mentioned (Aura, Form, Echo, Pulse, Vale, Orbit or similar), set brand to the exact brand string. "
             "Use unsupported only for clearly non-headphone shopping. Later clarification overrides earlier text.",
             {"request": request})
 
@@ -267,9 +269,14 @@ class SampleBrain:
             c["priority"] = "battery"
         elif "prioritize noise" in t:
             c["priority"] = "noise_cancelling"
-        # Read model names from the same CSV so new catalog entries work without
-        # maintaining a second hand-written model list in the practice engine.
+        # Read model names and brands from the same CSV so new catalog entries work without
+        # maintaining a second hand-written list in the practice engine.
         products = {row["product_id"]: row for row in read_catalog(self.catalog_path)}
+        brands = sorted({row["brand"] for row in products.values()}, key=len, reverse=True)
+        for brand in brands:
+            if re.search(r"(?<!\w)" + re.escape(brand.lower()) + r"(?!\w)", t):
+                c["brand"] = brand
+                break
         for row in sorted(products.values(), key=lambda row: len(row["product_name"]), reverse=True):
             aliases = [row["product_name"], row["product_id"]]
             if any(re.search(r"(?<!\w)" + re.escape(alias.lower()) + r"(?!\w)", t) for alias in aliases):
@@ -363,7 +370,13 @@ def read_catalog(path=ROOT / "headphones.csv"):
 
 
 def search_catalog(plan, path=ROOT / "headphones.csv"):
-    """Real Python information-source tool. Executes the validated plan parameters."""
+    """Real Python information-source tool. Executes the validated plan parameters.
+
+    Brand is applied as a filter when present. If the brand filter would return
+    zero rows (unknown, misspelled, or overly strict brand), the filter is
+    skipped so the user still receives results. This avoids silent empty results
+    regardless of the brand name supplied.
+    """
     p = SearchPlan.model_validate(plan)
     rows = read_catalog(path)
     exact = p.filters.exact_model
@@ -371,6 +384,14 @@ def search_catalog(plan, path=ROOT / "headphones.csv"):
         wanted = re.sub(r"[^a-z0-9]", "", exact.lower())
         rows = [r for r in rows if wanted in {
             re.sub(r"[^a-z0-9]", "", r[k].lower()) for k in ["product_name", "model", "product_id"]}]
+    brand = p.filters.brand
+    if brand:
+        brand_norm = re.sub(r"[^a-z0-9]", "", brand.lower())
+        filtered = [r for r in rows if brand_norm in re.sub(r"[^a-z0-9]", "", r["brand"].lower())]
+        # Reliability check: never silently return nothing just because of brand.
+        if filtered:
+            rows = filtered
+        # else: fall through with unfiltered rows so results are always given
     return rows
 
 
@@ -542,7 +563,11 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv"):
 
     def search(s):
         offers = search_catalog(s["plan"], catalog_path)
-        return {"offers": offers, **event("search_catalog", f"Read headphones.csv: {len(offers)} candidate offers", "tool")}
+        brand = s["plan"].get("filters", {}).get("brand")
+        msg = f"Read headphones.csv: {len(offers)} candidate offers"
+        if brand:
+            msg += f" (brand filter '{brand}' applied or relaxed to avoid empty results)"
+        return {"offers": offers, **event("search_catalog", msg, "tool")}
 
     def compare(s):
         comparison = compare_offers(s["offers"], s["plan"])
@@ -564,8 +589,19 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv"):
         offer = next((o for o in candidates if o["offer_id"] == r["offer_id"]), None)
         if offer is None:
             raise AssistantError("The model recommended an offer outside the validated shortlist. No action was prepared.")
+        # Symbolic reliability check: recommended offer must still satisfy the hard constraints that produced the shortlist.
+        # This catches silent / incorrect recommendations even if the model or ranking drifts.
+        c = s["effective_constraints"]
+        if c.get("form_factor") and offer.get("form_factor") != c["form_factor"]:
+            raise AssistantError("Recommended offer violates form_factor constraint.")
+        if c.get("noise_cancelling") is not None and offer.get("noise_cancelling") != c["noise_cancelling"]:
+            raise AssistantError("Recommended offer violates noise_cancelling constraint.")
+        if c.get("condition") not in (None, "any") and offer.get("condition") != c["condition"]:
+            raise AssistantError("Recommended offer violates condition constraint.")
+        if c.get("budget") is not None and offer.get("total_price") and float(offer["total_price"]) > float(c["budget"]):
+            raise AssistantError("Recommended offer exceeds budget.")
         return {"recommendation": r, "proposed_action": {"kind": "simulated_purchase", "offer": offer},
-                "status": "WAITING_APPROVAL", **event("recommend", f"Prepared recommendation for {offer['offer_id']}", "llm" if s["engine"] == "gemini" else "sample_rules")}
+                "status": "WAITING_APPROVAL", **event("recommend", f"Prepared recommendation for {offer['offer_id']} (constraint check passed)", "llm" if s["engine"] == "gemini" else "sample_rules")}
 
     def approve_purchase(s):
         decision = interrupt({"kind": "purchase_approval", "question": "Confirm this simulated purchase? No real order or payment will occur.", "offer": s["proposed_action"]["offer"]})
