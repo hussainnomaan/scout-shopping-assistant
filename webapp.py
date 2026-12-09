@@ -358,6 +358,10 @@ def create_app(service=None, deployment=None):
     def inspect(thread_id: str, user=Depends(current_user)):
         return service.snapshot(user["id"], thread_id)
 
+    @app.get("/api/runs/{thread_id}/trace")
+    def run_trace(thread_id: str, user=Depends(current_user)):
+        return service.trace_for(user["id"], thread_id)
+
     # --- pages
     @app.get("/")
     def index(request: Request):

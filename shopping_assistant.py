@@ -19,11 +19,13 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
 
 import argparse
+import contextvars
 import csv
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import getpass
 import hashlib
+import inspect
 import json
 import collections
 import logging
@@ -40,6 +42,7 @@ from uuid import uuid4
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.errors import GraphBubbleUp, GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command, interrupt
@@ -549,7 +552,9 @@ class GeminiBrain:
 
     def _call(self, llm, schema, instruction, payload, retries=2):
         rate_waited = False
+        model = getattr(llm, "model", None) or getattr(self, "model", MODEL)
         for attempt in range(retries + 2):
+            started = time.perf_counter()
             try:
                 result = llm.with_structured_output(schema).invoke([
                     ("system", SYSTEM + " " + instruction),
@@ -557,7 +562,11 @@ class GeminiBrain:
                 ])
                 if result is None:
                     raise ValueError("Gemini returned no parseable structured output")
-                return schema.model_validate(result).model_dump()
+                output = schema.model_validate(result).model_dump()
+                trace("llm", f"Gemini: {schema.__name__}", model=model, schema=schema.__name__, attempt=attempt + 1,
+                      system=SYSTEM + " " + instruction, input=payload, output=output,
+                      ms=round((time.perf_counter() - started) * 1000))
+                return output
             except Exception as exc:
                 self.last_error_type = type(exc).__name__
                 # Log the real cause for the developer's terminal (key redacted); the user sees a safe message.
@@ -571,6 +580,9 @@ class GeminiBrain:
                 retrying = (transient and attempt < retries) or per_minute
                 log.warning("Gemini %s call failed (attempt %d%s): %s: %s", schema.__name__, attempt + 1,
                             ", retrying" if retrying else "", type(exc).__name__, detail[:1200])
+                trace("llm_error", f"Gemini: {schema.__name__} failed" + (", retrying" if retrying else ""), model=model,
+                      schema=schema.__name__, attempt=attempt + 1, system=SYSTEM + " " + instruction, input=payload,
+                      error=f"{type(exc).__name__}: {detail[:1200]}", ms=round((time.perf_counter() - started) * 1000))
                 if per_minute:
                     rate_waited = True
                     suggested = re.search(r"retry(?:delay)?\W+(\d+(?:\.\d+)?)s", message)
@@ -1120,6 +1132,95 @@ def event(node, detail, kind="step"):
     return {"audit_log": [{"node": node, "detail": detail, "kind": kind, "agent": agent, "at": now()}]}
 
 
+# %% Step-by-step trace: every node, model call, pause, and human decision of a run, kept per thread
+_trace = contextvars.ContextVar("scout_trace", default=None)
+TRACE_TEXT, TRACE_ITEMS = 2000, 25
+
+
+def clip(value, depth=0):
+    """Keep trace entries bounded: long text and long lists are shortened, with a note of what was cut."""
+    if isinstance(value, str):
+        return value if len(value) <= TRACE_TEXT else value[:TRACE_TEXT] + f"… [{len(value) - TRACE_TEXT} more characters]"
+    if depth > 8:
+        return "…"
+    if isinstance(value, dict):
+        return {str(k): clip(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        value = list(value)
+        return [clip(v, depth + 1) for v in value[:TRACE_ITEMS]] + ([f"… [{len(value) - TRACE_ITEMS} more items]"] if len(value) > TRACE_ITEMS else [])
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return str(value)
+
+
+def label_text(value):
+    return str(value or "").replace("_", " ")
+
+
+def trace(kind, title, **data):
+    """Add one entry to the running thread's trace. Outside a ShoppingService run this does nothing."""
+    sink = _trace.get()
+    if sink is None:
+        return None
+    node = sink["stack"][-1] if sink["stack"] else None
+    entry = {"at": now(), "kind": kind, "title": title, "node": node, "depth": len(sink["stack"]),
+             "agent": NODE_AGENT.get((node or "").split(".")[0], "system"), "data": clip(data)}
+    sink["entries"].append(entry)
+    return entry
+
+
+def traced(name, fn):
+    """Wrap a graph node so the trace shows it ran, what it changed in the state, and how long it took."""
+    takes_config = len(inspect.signature(fn).parameters) > 1
+
+    def node(s, config):
+        sink = _trace.get()
+        if sink is None:
+            return fn(s, config) if takes_config else fn(s)
+        entry = trace("node", name)
+        entry["agent"] = NODE_AGENT.get(name.split(".")[0], "system")
+        sink["stack"].append(name)
+        started = time.perf_counter()
+        try:
+            update = fn(s, config) if takes_config else fn(s)
+        except GraphInterrupt as paused:
+            entry.update(status="paused", ms=round((time.perf_counter() - started) * 1000))
+            entry["data"] = clip({"asked": [getattr(i, "value", i) for i in (paused.args[0] if paused.args else [])]})
+            raise
+        except GraphBubbleUp:
+            raise
+        except Exception as exc:
+            entry.update(status="failed", ms=round((time.perf_counter() - started) * 1000))
+            entry["data"] = {"error": f"{type(exc).__name__}: {str(exc)[:500]}"}
+            raise
+        finally:
+            sink["stack"].pop()
+        entry.update(status="done", ms=round((time.perf_counter() - started) * 1000))
+        entry["data"] = clip({"update": update})
+        return update
+    return node
+
+
+class TracedRules:
+    """The sample engine, with each call's inputs and output added to the trace like a model call."""
+
+    def __init__(self, brain):
+        self._brain = brain
+
+    def __getattr__(self, name):
+        attr = getattr(self._brain, name)
+        if name.startswith("_") or not callable(attr):
+            return attr
+
+        def call(*args, **kwargs):
+            started = time.perf_counter()
+            out = attr(*args, **kwargs)
+            trace("rules", f"Sample rules: {name}", method=name, input=[*args, *([kwargs] if kwargs else [])],
+                  output=out, ms=round((time.perf_counter() - started) * 1000))
+            return out
+        return call
+
+
 def namespace(user_id):
     return ("users", user_id, "shopping")
 
@@ -1333,7 +1434,7 @@ def build_researcher(brain_for, search_keys, catalog_path=ROOT / "headphones.csv
     g = StateGraph(ResearchState)
     for name, fn in {"write_queries": write_queries, "web_search": web_search, "extract_offers": extract_offers,
                      "broaden_search": broaden_search, "catalog_lookup": catalog_lookup}.items():
-        g.add_node(name, fn)
+        g.add_node(name, traced("researcher." + name, fn))
     g.add_conditional_edges(START, lambda s: "catalog_lookup" if s["data_source"] == "catalog" else "write_queries",
                             {"catalog_lookup": "catalog_lookup", "write_queries": "write_queries"})
     g.add_edge("write_queries", "web_search")
@@ -1434,7 +1535,7 @@ def build_reviewer(shared_store):
     g = StateGraph(ReviewState)
     for name, fn in {"verify_sources": verify_sources, "check_prices": check_prices,
                      "estimate_tax": estimate_tax, "decide": decide}.items():
-        g.add_node(name, fn)
+        g.add_node(name, traced("reviewer." + name, fn))
     g.add_edge(START, "verify_sources")
     g.add_edge("verify_sources", "check_prices")
     g.add_edge("check_prices", "estimate_tax")
@@ -1832,7 +1933,7 @@ def build_graph(brain_for, store=None, catalog_path=ROOT / "headphones.csv", che
         "finish_share": finish_share}
     g = StateGraph(ShoppingState)
     for name, fn in nodes.items():
-        g.add_node(name, fn)
+        g.add_node(name, traced(name, fn))
     g.add_edge(START, "intake")
     g.add_conditional_edges("intake", lambda s: s["mode"], {"shop": "understand", "remember": "form_memory", "share": "prepare_share"})
     g.add_edge("understand", "retrieve_memory")
@@ -1885,16 +1986,38 @@ def remember_suggestion(values, active):
 
 # %% Persistence: SQLite checkpoints, store, and thread registry (or in-memory)
 class ThreadRegistry:
-    """Who owns each thread. Lives in SQLite when persistence is on."""
+    """Who owns each thread, and each thread's step-by-step trace. Lives in SQLite when persistence is on."""
 
     def __init__(self, conn=None):
-        self.conn, self.rows, self.lock = conn, {}, threading.RLock()  # one connection, many web threads
+        self.conn, self.rows, self.traces, self.lock = conn, {}, {}, threading.RLock()  # one connection, many web threads
         if conn is not None:
             conn.execute("CREATE TABLE IF NOT EXISTS scout_threads (thread_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, "
                          "mode TEXT NOT NULL, request TEXT NOT NULL, data_source TEXT, created_at TEXT NOT NULL, error TEXT)")
             if "error" not in db_columns(conn, "scout_threads"):
                 conn.execute("ALTER TABLE scout_threads ADD COLUMN error TEXT")  # databases from before this column
+            # One row per run (a start or a resume) of a thread, holding that run's entries as JSON.
+            conn.execute("CREATE TABLE IF NOT EXISTS scout_trace (thread_id TEXT NOT NULL, run INTEGER NOT NULL, "
+                         "entries TEXT NOT NULL, PRIMARY KEY (thread_id, run))")
             conn.commit()
+
+    def add_trace(self, thread_id, entries):
+        with self.lock:
+            if self.conn is None:
+                self.traces.setdefault(thread_id, []).append(list(entries))
+                return
+            run = self.conn.execute("SELECT count(*) FROM scout_trace WHERE thread_id=?", (thread_id,)).fetchone()[0]
+            self.conn.execute("INSERT INTO scout_trace VALUES (?,?,?)", (thread_id, run, json.dumps(entries, default=str)))
+            self.conn.commit()
+
+    def trace(self, thread_id):
+        with self.lock:
+            if self.conn is None:
+                runs = self.traces.get(thread_id, [])
+            else:
+                runs = [json.loads(r[0]) for r in self.conn.execute(
+                    "SELECT entries FROM scout_trace WHERE thread_id=? ORDER BY run", (thread_id,)).fetchall()]
+        entries = [{**e, "run": i} for i, run in enumerate(runs) for e in run]
+        return [{**e, "seq": n + 1} for n, e in enumerate(entries)]
 
     def add(self, thread_id, user_id, mode, request, data_source):
         with self.lock:
@@ -2017,7 +2140,7 @@ class ShoppingService:
 
     def brain(self, engine):
         if engine == "sample":
-            return self.sample
+            return TracedRules(self.sample)
         if not self.key:
             raise AssistantError("Connect a Google API key in Settings, or explicitly choose the sample engine.")
         if self.live is None:
@@ -2057,8 +2180,15 @@ class ShoppingService:
             raise AssistantError("Add a Tavily or Parallel key in Settings, or choose the web demo or sample catalog.")
         return faults
 
-    def _run(self, user_id, thread_id, payload_or_command):
+    def _run(self, user_id, thread_id, payload_or_command, decision=None):
         self.threads.set_error(thread_id, None)
+        sink = {"entries": [], "stack": []}
+        token = _trace.set(sink)
+        if decision is not None:
+            trace("human", f"You answered: {label_text(decision['kind'])}", asked=decision["asked"], answer=decision["answer"])
+        else:
+            trace("run", f"Run started: {payload_or_command['mode']} request",
+                  **{k: payload_or_command.get(k) for k in ["request", "mode", "engine", "data_source", "use_memory", "faults"]})
         try:
             self.app.invoke(payload_or_command, config=self.config(thread_id))
         except AssistantError as exc:
@@ -2070,7 +2200,27 @@ class ShoppingService:
         except Exception:
             self.threads.set_error(thread_id, "The workflow could not finish. No unapproved action was taken.")
             raise
+        finally:
+            try:
+                snap = self.app.get_state(self.config(thread_id))
+                error = self.threads.error(thread_id)
+                waiting = [i.value.get("kind") for task in snap.tasks for i in task.interrupts if isinstance(i.value, dict)]
+                title = ("Stopped with an error" if error else f"Paused: waiting for your {label_text(waiting[0])}" if waiting
+                         else f"Finished: {snap.values.get('status', 'done')}")
+                trace("error" if error else "end", title, status=snap.values.get("status"), next=list(snap.next), error=error)
+            finally:
+                _trace.reset(token)
+                try:
+                    self.threads.add_trace(thread_id, sink["entries"])
+                except Exception as exc:  # the trace must never break a run
+                    log.warning("Could not save the trace for thread %s: %s", thread_id, exc)
         return self.snapshot(user_id, thread_id)
+
+    def trace_for(self, user_id, thread_id):
+        """The thread's full step-by-step trace, for its owner only."""
+        if self.threads.owner(thread_id) != user_id:
+            raise NotFoundError("Thread not found.")
+        return {"thread_id": thread_id, "entries": self.threads.trace(thread_id)}
 
     def start(self, user_id, request, mode="shop", engine="gemini", use_memory=True, thread_id=None,
               data_source="catalog", faults=()):
@@ -2110,7 +2260,8 @@ class ShoppingService:
                     raise ValueError("Clarification needs text.")
             elif type(value) is not bool:
                 raise ValueError("Approval must be True or False.")
-            return self._run(user_id, thread_id, Command(resume=value))
+            return self._run(user_id, thread_id, Command(resume=value),
+                             decision={"kind": kind, "asked": before["pending"], "answer": value})
 
     def snapshot(self, user_id, thread_id):
         if self.threads.owner(thread_id) != user_id:

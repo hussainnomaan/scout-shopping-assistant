@@ -5,8 +5,8 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&
 const icon = (name, cls = '') => `<svg class="${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const money = v => v == null ? 'Unknown' : new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(Number(v));
 const label = v => String(v || '').replaceAll('_',' ');
-const state = {me:null,editingMemory:null,view:'shop',engine:'gemini',meta:{},offers:[],memories:[],graph:null,graphSource:null,run:null,memoryRun:null,shareRun:null,lastRun:null,busy:false,prompt:'',memoryDraft:'',useMemory:true,search:'',condition:'all',stock:'all',showHistory:false,selectedNode:'understand',dataSource:null,fault:'',threads:[],deals:{deals:[]}};
-const pages = {shop:'Shopping assistant',catalog:'Product catalog',memory:'Memory',deals:'Shared deals',architecture:'Architecture'};
+const state = {me:null,editingMemory:null,view:'shop',engine:'gemini',meta:{},offers:[],memories:[],graph:null,graphSource:null,run:null,memoryRun:null,shareRun:null,lastRun:null,busy:false,prompt:'',memoryDraft:'',useMemory:true,search:'',condition:'all',stock:'all',showHistory:false,selectedNode:'understand',dataSource:null,fault:'',threads:[],deals:{deals:[]},trace:null,traceThread:null,traceFilter:'all',traceLoading:false};
+const pages = {shop:'Shopping assistant',catalog:'Product catalog',memory:'Memory',deals:'Shared deals',architecture:'Architecture',trace:'Trace'};
 const myInitials = () => state.me?.initials || '··';
 const AGENT_LABEL = {planner:'Planner',researcher:'Researcher',reviewer:'Reviewer',human:'You',memory:'Memory',system:'Graph'};
 const FAULT_LABEL = {'':'No failure',provider_timeout:'Primary search provider times out',all_providers_down:'All search providers down',prompt_injection:'Page with a prompt injection',stale_results:'Stale prices on first search',bad_extraction:'Researcher misreads a price'};
@@ -72,6 +72,13 @@ function sourceLine(o){
   const where=o.source_type==='web'?`<a class="source-link" href="${esc(o.source)}" target="_blank" rel="noopener noreferrer">${esc(host(o.source))} ${icon('arrow')}</a>`:`<span class="source-link">${esc(host(o.source))} · recorded page</span>`;
   return `<div class="offer-source">${where}${o.evidence?`<span class="evidence" title="Quoted from the source page">“${esc(o.evidence)}”</span>`:''}</div>`;
 }
+// What the recommendation is based on: the page URL for web picks, the catalog specs for sample-catalog picks.
+function groundingLine(o){
+  if(!o)return '';
+  if(isWeb(o))return `<div class="grounding"><strong>Based on:</strong> ${o.source_type==='web'?`<a class="source-link" href="${esc(o.source)}" target="_blank" rel="noopener noreferrer">${esc(o.source)}</a>`:`${esc(o.source)} (recorded demo page)`}${o.evidence?` <span class="evidence">“${esc(o.evidence)}”</span>`:''}</div>`;
+  const specs=[['Product ID',o.product_id],['Brand',o.brand],['Model',o.model],['Retailer',o.retailer],['Fit',o.form_factor],['Noise cancelling',o.noise_cancelling==null?null:o.noise_cancelling?'Yes':'No'],['Battery',o.battery_hours!=null?o.battery_hours+' hours':null],['Condition',o.condition],['Color',o.color],['Price',o.price!=null?money(o.price):null],['Shipping',o.shipping_cost!=null?money(o.shipping_cost):null],['Total',money(o.total_price)],['In stock',o.in_stock==null?null:o.in_stock?'Yes':'No']].filter(([,v])=>v!=null&&v!=='');
+  return `<div class="grounding"><strong>Based on the sample catalog (headphones.csv):</strong><ul class="grounding-specs">${specs.map(([k,v])=>`<li><span>${esc(k)}</span> ${esc(v)}</li>`).join('')}</ul></div>`;
+}
 
 function groupedCatalog(filtered=true) {
   const groups=new Map();
@@ -121,7 +128,7 @@ function runResult(run){
     html+=`<div class="answer-intro"><span class="assistant-avatar">${icon('spark')}</span><p>${esc(r.summary)}</p></div>`;
     const mem=(run.selected_memories||[]).filter(m=>m.applied);
     if(mem.length)html+=`<div class="memory-used">${icon('memory')}Made a little more you: ${mem.map(m=>`${esc(label(m.key))}: ${esc(m.value)}`).join(' · ')}</div>`;
-    html+=`<div class="results-grid" data-count="${(c.shortlist||[]).length}">${(c.shortlist||[]).map(o=>productCard(o,{recommended:o.offer_id===r.offer_id,insight:run.review?.price_insights?.[o.offer_id],tax:run.review?.tax?.[o.offer_id]})).join('')}</div><p class="offer-footnote">${run.research?.source_type&&run.research.source_type!=='catalog'?'Item prices only; shipping is not compared':'Verified shipping included'} · Before tax unless shown as an estimate · ${run.research?.source_type==='web'?'Live web prices, verified against their pages':run.research?.source_type==='web_demo'?'Recorded demo pages, fictional prices':'Fictional sample offers'}</p><div class="recommendation-notes"><h3>Why Scout chose this one</h3>${r.explanation?`<p class="recommendation-explanation">${esc(r.explanation)}</p>`:''}<ul class="reason-list">${(r.reasons||[]).map(v=>`<li>${esc(v)}</li>`).join('')}</ul>${r.tradeoffs?.length?`<p class="tradeoff">${r.tradeoffs.map(esc).join(' ')}</p>`:''}</div>`;
+    html+=`<div class="results-grid" data-count="${(c.shortlist||[]).length}">${(c.shortlist||[]).map(o=>productCard(o,{recommended:o.offer_id===r.offer_id,insight:run.review?.price_insights?.[o.offer_id],tax:run.review?.tax?.[o.offer_id]})).join('')}</div><p class="offer-footnote">${run.research?.source_type&&run.research.source_type!=='catalog'?'Item prices only; shipping is not compared':'Verified shipping included'} · Before tax unless shown as an estimate · ${run.research?.source_type==='web'?'Live web prices, verified against their pages':run.research?.source_type==='web_demo'?'Recorded demo pages, fictional prices':'Fictional sample offers'}</p><div class="recommendation-notes"><h3>Why Scout chose this one</h3>${r.explanation?`<p class="recommendation-explanation">${esc(r.explanation)}</p>`:''}${groundingLine((c.shortlist||[]).find(o=>o.offer_id===r.offer_id)||run.proposed_action?.offer)}<ul class="reason-list">${(r.reasons||[]).map(v=>`<li>${esc(v)}</li>`).join('')}</ul>${r.tradeoffs?.length?`<p class="tradeoff">${r.tradeoffs.map(esc).join(' ')}</p>`:''}</div>`;
   }
   if(run.pending?.kind==='clarification')html+=`<div class="approval-card"><span class="mini-label">ONE QUICK DETAIL</span><h3>Let’s narrow it down.</h3><p>${esc(run.pending.question)}</p><form id="clarify-form" class="inline-clarify"><input class="text-input" id="clarification" placeholder="My budget is $150 including shipping" aria-label="Budget clarification" required maxlength="1000"><button class="primary-button" ${state.busy?'disabled':''}>Continue ${icon('arrow')}</button></form></div>`;
   if(run.pending?.kind==='purchase_approval'){const o=run.pending.offer;html+=`<div class="approval-card"><div class="approval-header"><span class="approval-icon">${icon('shield')}</span><div><span class="mini-label">YOUR CALL</span><h3>A good fit. Ready for your okay.</h3><p>${esc(o.product_name)} · ${esc(o.retailer)} · <strong>${money(o.total_price)}</strong> ${priceLabel(o)}, before tax.</p>${run.pending.tax?.supported?`<p class="tax-line">Estimated ${esc(run.pending.tax.state)} sales tax ${money(run.pending.tax.tax)} (${esc(run.pending.tax.rate_percent)}%) → about <strong>${money(run.pending.tax.total_with_tax)}</strong>. ${esc(run.pending.tax.basis)}.</p>`:''}${o.source_type&&o.source_type!=='catalog'?`<p class="tax-line">Source: ${esc(host(o.source))} · checked ${esc(new Date(o.fetched_at).toLocaleString())}</p>`:''}<small>This is a simulation. No real order, payment, or checkout.</small></div></div><div class="approval-actions"><button class="primary-button" data-resume="true" ${state.busy?'disabled':''}>${icon('check')}Confirm simulation</button><button class="secondary-button" data-resume="false" ${state.busy?'disabled':''}>Reject purchase</button></div></div>`;}
@@ -132,7 +139,7 @@ function runResult(run){
   if(run.plan)html+=`<details class="details-panel"><summary>The search plan <span>${esc(run.plan.query)}</span></summary><ol class="reason-list">${(run.plan.steps||[]).map(s=>`<li>${esc(s)}</li>`).join('')}</ol><p class="muted-small">Ranking: ${esc(label(run.plan.sort_by))}</p></details>`;
   if(c.excluded?.length||c.uncertain?.length)html+=`<details class="details-panel"><summary>Why other offers didn’t make the cut <span>${(c.excluded?.length||0)+(c.uncertain?.length||0)} offers</span></summary>${[...(c.excluded||[]),...(c.uncertain||[])].map(o=>`<div class="detail-row"><strong>${esc(o.product_name)} · ${esc(o.retailer)} · ${esc(o.offer_id)}</strong><span>${esc(o.reasons.join('; '))}</span></div>`).join('')}</details>`;
   html+=agentLog(run);
-  return html+`<div class="run-meta"><span>${esc(run.engine_label)} · ${esc(run.source_label||'')} · Thread ${esc(run.thread_id?.slice(0,8))}</span><button class="subtle-link" data-export>${icon('download')}Export run</button></div>`;
+  return html+`<div class="run-meta"><span>${esc(run.engine_label)} · ${esc(run.source_label||'')} · Thread ${esc(run.thread_id?.slice(0,8))}</span><span class="run-meta-actions"><button class="subtle-link" data-trace-thread="${esc(run.thread_id)}">${icon('flow')}Full trace</button><button class="subtle-link" data-export>${icon('download')}Export run</button></span></div>`;
 }
 function prefPhrase(m){
  const v=String(m.value);
@@ -324,11 +331,11 @@ function render() {
   $('#connection-dot').classList.toggle('connected',state.meta.connected&&state.engine==='gemini');
   $('#engine-select').value=state.engine;
   $('#engine-select').disabled=state.busy;
-  $('#content').innerHTML=(state.runError?`<div class="error-box" role="alert">${esc(state.runError)}</div>`:'')+({shop:shopView,catalog:catalogView,memory:memoryView,deals:dealsView,architecture:architectureView}[state.view])();
+  $('#content').innerHTML=(state.runError?`<div class="error-box" role="alert">${esc(state.runError)}</div>`:'')+({shop:shopView,catalog:catalogView,memory:memoryView,deals:dealsView,architecture:architectureView,trace:traceView}[state.view])();
   bind();
   if(diagramScroll){const canvas=$('.native-graph-canvas');if(canvas){canvas.scrollLeft=diagramScroll.left;canvas.scrollTop=diagramScroll.top;}}
 }
-function navigate(view) {state.view=view;render();window.scrollTo({top:0,behavior:'instant'});}
+function navigate(view) {state.view=view;render();window.scrollTo({top:0,behavior:'instant'});if(view==='trace')refreshThreads().then(()=>loadTrace(state.traceThread||state.lastRun?.thread_id||state.threads[0]?.thread_id));}
 
 async function refreshMemories(){ const r=await api('/api/memories');state.memories=r.records; }
 
@@ -437,6 +444,11 @@ function bind() {
   $('[data-inspect]')?.addEventListener('click',()=>inspect(state.run));
   $('[data-inspect-memory]')?.addEventListener('click',()=>inspect(state.memoryRun));
   $('[data-inspect-last]')?.addEventListener('click',()=>inspect(state.lastRun));
+  $('#trace-thread')?.addEventListener('change',e=>loadTrace(e.target.value));
+  $('#trace-filter')?.addEventListener('change',e=>{state.traceFilter=e.target.value;render();});
+  $('#trace-refresh')?.addEventListener('click',()=>refreshThreads().then(()=>loadTrace(state.traceThread)));
+  $('#trace-export')?.addEventListener('click',()=>download(`scout-trace-${state.traceThread.slice(0,8)}.json`,JSON.stringify(state.trace,null,2)));
+  $('#content').querySelectorAll('[data-trace-thread]').forEach(b=>b.addEventListener('click',()=>{state.traceThread=b.dataset.traceThread;navigate('trace');}));
   $('[data-export]')?.addEventListener('click',()=>download(`scout-run-${state.run.thread_id.slice(0,8)}.json`,JSON.stringify(state.run,null,2)));
   $('#memory-form')?.addEventListener('submit',e=>{e.preventDefault();state.memoryDraft=$('#memory-statement').value;startRun(state.memoryDraft,'remember');});
   $('#memory-statement')?.addEventListener('input',e=>state.memoryDraft=e.target.value);
@@ -530,6 +542,38 @@ function agentsTable(){
 function dealsView(){
   const deals=state.deals.deals||[];
   return `<div class="page-heading"><div><div class="page-eyebrow">SHARED MEMORY, WITH CONSENT</div><h1>Good finds, <em>passed on.</em></h1><p>Deals other shoppers chose to share. Your Planner treats them as leads; the Researcher re-checks them before any can be recommended.</p></div><div class="catalog-stats"><strong>${deals.length}<span>shared deals</span></strong><strong>${state.deals.tracked_products||0}<span>products tracked</span></strong><strong>${state.deals.price_observations||0}<span>price checks</span></strong></div></div><div class="deal-grid">${deals.length?deals.map(d=>`<article class="deal-card"><div class="deal-art">${art(d)}</div><div><span class="product-brand">${esc(d.brand||'')} / ${esc(d.form_factor||'fit not listed')} · ${esc(d.condition||'')}</span><h3>${esc(d.product_name)}</h3><p>${esc(d.source_type==='catalog'?d.retailer:host(d.source))} · ${money(d.total_price)} ${priceLabel(d)}</p><div class="card-badges"><span class="pill green">${icon('check')}Verified ${esc(new Date(d.verified_at).toLocaleDateString())}</span>${d.confirmations>1?`<span class="pill">${d.confirmations} shoppers</span>`:''}<span class="pill">${esc(d.source_type==='web'?'Live web':d.source_type==='web_demo'?'Web demo':'Sample catalog')}</span></div></div></article>`).join(''):`<div class="empty-state">${icon('spark')}<h3>No shared deals yet.</h3><p>Confirm a simulated purchase, then choose “Share this deal.” Only product, retailer, price, and source are shared — never who you are.</p></div>`}</div><div class="feature-note">${icon('shield')}Shared namespace <code>("shared", "deals")</code>. Agents reach it through a store wrapper that cannot open private namespaces. Price history in <code>("shared", "price_history", …)</code> is written by the Reviewer from verified offers only.</div>`;
+}
+// Trace tab: the thread's full step-by-step record, as stored by the server.
+const TRACE_KIND={run:'Request',node:'Step',llm:'Model call',llm_error:'Model error',rules:'Sample rules',human:'Your decision',end:'Outcome',error:'Error'};
+const TRACE_FILTERS={all:'Everything',model:'Model calls',node:'Graph steps',human:'Your decisions',error:'Errors'};
+function traceMatches(e){const f=state.traceFilter;if(f==='all')return true;if(f==='model')return ['llm','llm_error','rules'].includes(e.kind);if(f==='error')return e.kind==='llm_error'||e.kind==='error'||e.status==='failed';if(f==='human')return e.kind==='human'||e.status==='paused';return e.kind===f;}
+function traceBlock(title,value){return value===undefined?'':`<div class="trace-block"><span class="mini-label">${title}</span><pre class="code-block">${esc(typeof value==='string'?value:JSON.stringify(value,null,2))}</pre></div>`;}
+function traceEntry(e){
+  const d=e.data||{};const ms=e.ms??d.ms;
+  const body=e.kind==='llm'||e.kind==='llm_error'?`<p class="trace-meta">Model <code>${esc(d.model)}</code> · schema <code>${esc(d.schema)}</code> · attempt ${esc(d.attempt)}</p>${traceBlock('SYSTEM PROMPT',d.system)}${traceBlock('INPUT SENT TO THE MODEL',d.input)}${d.error?traceBlock('ERROR',d.error):traceBlock('MODEL RESPONSE (VALIDATED)',d.output)}`
+    :e.kind==='rules'?`${traceBlock('INPUT',d.input)}${traceBlock('OUTPUT',d.output)}`
+    :e.kind==='node'?(d.update?traceBlock('STATE UPDATE RETURNED BY THIS STEP',d.update):d.asked?traceBlock('QUESTION ASKED OF YOU',d.asked):d.error?traceBlock('ERROR',d.error):'<p class="trace-meta">No details recorded.</p>')
+    :traceBlock('DETAILS',d);
+  const time=new Date(e.at).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  return `<details class="trace-entry kind-${esc(e.kind)} ${e.status?'status-'+esc(e.status):''} depth-${Math.min(Number(e.depth)||0,4)}"><summary><span class="trace-seq">${esc(e.seq)}</span><span class="trace-time">${esc(time)}</span><span class="agent-chip ${esc(e.agent)}">${esc(AGENT_LABEL[e.agent]||e.agent)}</span><span class="pill trace-kind">${esc(TRACE_KIND[e.kind]||e.kind)}</span><strong>${esc(e.title)}</strong>${e.status&&e.status!=='done'?`<span class="pill ${e.status==='failed'?'trace-bad':'amber'}">${esc(e.status)}</span>`:''}${ms!=null?`<span class="trace-ms">${esc(ms)} ms</span>`:''}</summary>${body}</details>`;
+}
+function traceView(){
+  const entries=state.trace?.entries||[],shown=entries.filter(traceMatches);
+  const calls=entries.filter(e=>e.kind==='llm'||e.kind==='rules'),errors=entries.filter(e=>e.kind==='llm_error'||e.kind==='error'||e.status==='failed');
+  const callMs=calls.reduce((sum,e)=>sum+(Number(e.data?.ms)||0),0);
+  const tag={shop:'Shopping',remember:'Memory',share:'Share'};
+  const list=state.traceLoading?'<div class="loading-card"><span class="spinner"></span><p>Loading the trace…</p></div>'
+    :!state.traceThread?`<div class="empty-state">${icon('flow')}<h3>Nothing to trace yet.</h3><p>Start a search, and every step Scout takes will be recorded here.</p></div>`
+    :!entries.length?`<div class="empty-state">${icon('flow')}<h3>No trace for this thread.</h3><p>Threads that ran before tracing was added only have the short agent log on the Shopping page.</p></div>`
+    :`<p class="trace-summary">${shown.length} of ${entries.length} entries · ${callMs} ms in model and rule calls · thread ${esc(state.traceThread.slice(0,8))}</p><div class="trace-list">${shown.map(traceEntry).join('')||'<p class="trace-summary">No entries match this filter.</p>'}</div>`;
+  return `<div class="page-heading"><div><div class="page-eyebrow">TRACEABILITY</div><h1>Every step, <em>recorded.</em></h1><p>Each graph step, model call with its prompt and response, pause, and decision for one thread, in the order it happened.</p></div><div class="catalog-stats"><strong>${entries.length}<span>entries</span></strong><strong>${calls.length}<span>model calls</span></strong><strong>${errors.length}<span>errors</span></strong></div></div><div class="toolbar trace-toolbar"><label class="inline-select">${icon('chat')}<span>Thread</span><select id="trace-thread" aria-label="Thread to trace">${state.threads.length?state.threads.map(t=>`<option value="${esc(t.thread_id)}" ${t.thread_id===state.traceThread?'selected':''}>${esc(tag[t.mode]||t.mode)} · ${esc(t.request.slice(0,70))}</option>`).join(''):'<option value="">No threads yet</option>'}</select></label><label class="inline-select">${icon('search')}<span>Show</span><select id="trace-filter" aria-label="Which entries to show">${Object.entries(TRACE_FILTERS).map(([k,v])=>`<option value="${k}" ${state.traceFilter===k?'selected':''}>${v}</option>`).join('')}</select></label><button class="secondary-button" id="trace-refresh">Refresh</button><button class="secondary-button" id="trace-export" ${entries.length?'':'disabled'}>${icon('download')}Export JSON</button></div>${list}<div class="feature-note">${icon('shield')}Only you can see your threads’ traces. API keys are never recorded; long text and long lists are shortened, with a note of how much was cut.</div>`;
+}
+async function loadTrace(id){
+  state.traceThread=id||null;state.trace=null;
+  if(!id){render();return;}
+  state.traceLoading=true;render();
+  try{state.trace=await api(`/api/runs/${encodeURIComponent(id)}/trace`);}catch(error){toast(error.message);}
+  finally{state.traceLoading=false;if(state.view==='trace')render();}
 }
 function toggleAccountMenu(open){
   const menu=$('#account-menu');const show=open??menu.hidden;
